@@ -1,4 +1,4 @@
-# Escala de Músicos — versão 2.7.3
+# Escala de Músicos — versão 2.7.4
 
 Aplicativo de escalas para celular e computador. **Músico não tem login
 nem senha**: seleciona o nome uma vez (fica gravado no aparelho) e, nas
@@ -6,8 +6,10 @@ próximas aberturas, já vê as próprias escalas (data, culto, ministério,
 instrumento e equipe completa), com opção de trocar de músico, ver
 todas as escalas e adicionar direto ao Google Agenda. Músico só
 visualiza: sem confirmar presença, sem pedir troca, sem copiar escala
-e sem ver alertas — isso é só do admin. **Login e senha são só do admin**, que monta e aprova
-as escalas. WhatsApp e e-mail dos músicos ficam ocultos para todo mundo,
+e sem ver alertas — isso é só do admin. **Login e senha são só do admin** (no site público, e-mail e senha do
+Supabase), que monta e aprova as escalas. **Não existe criar admin pelo
+site**: conta de admin nasce só no painel do Supabase, criada pelo dono
+do projeto. WhatsApp e e-mail dos músicos ficam ocultos para todo mundo,
 menos o admin.
 
 Já vem com os dados completos da planilha: os 26 músicos cadastrados
@@ -28,6 +30,30 @@ está tudo certo. Além disso, confere instrumento × músico e o horário
 especial por dia da semana (ex.: Gabriel Fialho só após 18h no sábado;
 domingo normal). Aviso que estiver certo para uma data pode ser ignorado
 só naquela escala, com motivo e registro, sem apagar a regra.
+
+## Novo na 2.7.4 — segurança do admin
+
+- **Ninguém vira admin abrindo o link.** No site público sumiu a tela de
+  criar admin/senha: visitante só visualiza as escalas aprovadas, sem
+  login, e a Área do admin pede **e-mail e senha do Supabase**.
+- **Conta de admin nasce só no Supabase** (Authentication → Users),
+  criada pelo dono do projeto. O papel (`admin`/`super_admin`) é
+  conferido no banco: escrita só de admin autenticado (RLS) e leitura
+  pública só de escala aprovada. Usuário novo entra **sem** papel de
+  admin; outro admin só ganha papel pela mão do **super admin**
+  (Admin → Cadastro → Acessos).
+- **Admin local só em modo local de verdade:** abrindo o arquivo no
+  computador (ou localhost) e **sem banco conectado**. Ele não publica
+  nada e nunca escreve no Supabase. Com o banco conectado, vale só o
+  login do Supabase.
+- **Para o músico ver atualizado sem conectar nada:** antes de subir no
+  GitHub, cole a Project URL e a chave **publicável** (anon public) na
+  linha `SUPABASE_PUBLICO` do `index.html` (ou use o botão **Copiar
+  linha SUPABASE_PUBLICO** em Admin → Backup do banco). Essa chave é
+  pública por design — ela só lê escala aprovada. A chave
+  secreta/`service_role` nunca vai no site, e o app recusa.
+- Rode o `supabase.sql` novo uma vez (só ajusta papéis/RLS, não apaga
+  escalas) e confira **versão 2.7.4** no rodapé depois de subir.
 
 ## Novo na 2.7.3
 
@@ -183,6 +209,8 @@ só naquela escala, com motivo e registro, sem apagar a regra.
   Esse admin vira o super admin e cadastra os outros depois. Se já
   existia senha antiga gerada/perdida neste aparelho, a tela de acesso
   oferece redefinir o super admin sem apagar escalas nem músicos.
+  *(Desde a 2.7.4, isso só vale no modo local, sem banco. No site
+  público não há criar admin: é e-mail e senha do Supabase.)*
 
 ## Novo na 2.5.0
 
@@ -245,47 +273,63 @@ Ficaram como sugestão (precisam de serviço externo ou poluiriam a tela):
 lembrete automático por push/WhatsApp disparado sozinho e login de
 músico (estrutura pronta no banco, desligada de propósito).
 
-## Primeiro acesso do admin (passo a passo)
+## Primeiro admin (passo a passo) — só no Supabase
 
-1. Abra o app e toque em **Admin**.
-2. Na primeira vez, a tela já mostra o usuário fixo **`admin`**. É só
-   **criar sua senha** (mínimo 8 caracteres), **confirmar** a mesma
-   senha e tocar em **Criar senha e abrir o painel**. Não tem senha
-   gerada para copiar nem anotar código nenhum.
-3. Pronto: você entrou como **super admin**. Guarde a senha que você
-   criou — nas próximas vezes é usuário `admin` + essa senha.
-4. Para cadastrar outros admins: **Admin → Cadastro → Acessos (admins) → Cadastrar admin**
-   (cada um recebe senha temporária e troca no primeiro acesso dele).
+Não existe cadastro de admin no site. O primeiro admin é criado por
+você, dono do projeto, no painel do Supabase — uma única vez:
 
-### Não consigo entrar / esqueci a senha (neste aparelho)
+1. Entre em **supabase.com** e abra seu projeto.
+2. **SQL Editor → New query**: cole o `supabase.sql` deste pacote e
+   clique em **Run** (se já tinha rodado, rode o novo por cima: não
+   apaga escalas).
+3. **Authentication → Users → Add user**: crie **o seu usuário** com
+   seu e-mail e uma senha forte (se aparecer a opção de confirmar o
+   e-mail automaticamente, marque).
+4. **SQL Editor → New query**: rode a linha abaixo trocando
+   `SEU-EMAIL` pelo seu e-mail. É ela que te marca como
+   **super admin** no banco:
 
-1. Toque em **Admin** para abrir a tela de acesso.
-2. Toque em **Redefinir super admin neste aparelho**.
-3. Marque a caixinha de confirmação e toque em **Continuar e criar
-   nova senha**.
-4. Crie a nova senha do usuário `admin` (criar + confirmar) e abra o
-   painel.
+   ```sql
+   insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;
+   ```
 
-Isso **não apaga** escalas, músicos, padrões nem os outros admins — só
-troca a senha do super admin neste aparelho. Faça só no seu aparelho:
-quem tem o aparelho desbloqueado consegue redefinir o admin local. Se
-você já tinha uma senha antiga gerada automaticamente e ela se perdeu,
-é esse mesmo caminho — a senha antiga deixa de valer.
+5. **Authentication → Providers → Email**: desligue
+   **“Allow new users to sign up”**, para ninguém criar conta sozinho.
+   (Mesmo se ficasse ligado, conta nova entra sem papel de admin e não
+   edita nada — mas desligado é o certo.)
+6. **Settings → API**: copie a **Project URL** e a chave
+   **publicável** (anon public). Cole as duas na linha
+   `SUPABASE_PUBLICO` do `index.html` antes de subir no GitHub — assim
+   todo músico já abre o link vendo as escalas atualizadas, sem
+   conectar nada e sem login. Nunca cole a chave
+   secreta/`service_role`.
+7. Abra o site, toque em **Admin** e entre com **seu e-mail e senha do
+   Supabase**. Se o banco estiver vazio, **Admin → Backup do banco →
+   Enviar dados deste aparelho para o banco**.
 
-Atenção: cada lugar guarda seu próprio admin local (site do GitHub,
-app instalado e a prévia dentro do Muse são aparelhos/origens
-diferentes). Crie a senha no mesmo lugar onde você vai usar o painel.
+**Outro admin depois:** você cria a conta dele em
+**Authentication → Users → Add user** e, logado como super admin no
+app, marca o papel dele em **Admin → Cadastro → Acessos (admins)**
+(Atualizar usuários do Supabase → papel Admin → Salvar papel). Admin
+comum não altera papéis, e ninguém se promove sozinho.
 
-### Esqueceu a senha do Supabase (publicar para todos)
+### Esqueceu a senha do admin (Supabase)
 
-A senha do Supabase é outra, separada da senha do aparelho, e a
-recuperação é pelo painel do Supabase: entre em **supabase.com**, abra
-seu projeto → **Authentication → Users**, clique no seu usuário e use
-a opção de redefinir/enviar recuperação de senha do painel. Se você
-entra no Supabase mas o app diz que o login não é de admin, rode de
-novo o `supabase.sql` e a linha no fim dele que marca seu e-mail como
-`super_admin`. Redefinir o admin neste aparelho **não** muda a senha
-do Supabase nem publica nada.
+A recuperação é pelo painel do Supabase: **supabase.com → seu projeto →
+Authentication → Users**, clique no seu usuário e use a opção de
+redefinir/enviar recuperação de senha. Se você entra mas o app diz que
+o login não é de admin, rode de novo a linha do passo 4 com seu
+e-mail.
+
+### Modo local (sem banco) — só no seu computador
+
+Abrindo o `index.html` como arquivo no computador (ou localhost) e sem
+banco conectado, existe um admin local deste aparelho: usuário fixo
+`admin`, você cria a senha na primeira vez e pode redefinir em
+**Admin → Redefinir super admin neste aparelho** (não apaga escalas nem
+músicos). Esse admin **não publica nada**: assim que o banco é
+conectado, ele deixa de valer e o painel só abre com e-mail e senha do
+Supabase. No site público (GitHub Pages) não há admin local.
 
 ## Gerar escalas automaticamente (com aprovação)
 
@@ -310,7 +354,10 @@ a escala fica visível e o envio é liberado, com registro.
    `icon-512.png`, `apple-touch-icon.png`, `README.md`, `supabase.sql`.
 3. Em **Settings → Pages**, escolha **Deploy from a branch**, branch
    `main`, pasta `/ (root)`.
-4. Confira no rodapé do app: **versão 2.7.3**.
+4. Antes de enviar, confira a linha `SUPABASE_PUBLICO` do `index.html`
+   preenchida com Project URL + chave publicável (passo 6 do primeiro
+   admin). Sem isso, cada visitante vê só a cópia deste aparelho.
+5. Confira no rodapé do app: **versão 2.7.4**.
 
 Repositório e site públicos são visíveis para qualquer pessoa com o link:
 nomes e escalas aprovadas são a visualização do músico. Rascunhos e histórico não vão para o site — ficam no banco, só do admin.
@@ -325,19 +372,21 @@ aprova, copia a escala, vê alertas, cancelamentos e o histórico.
 
 1. Crie a conta gratuita em **supabase.com** e um projeto novo.
 2. **SQL Editor → New query**: cole `supabase.sql` e clique em **Run**.
-   Se o banco já existia, rode de novo: só adiciona/ajusta o que falta
-   (admins/super admin, cancelamentos, histórico de confirmações/trocas,
-   presença, indisponibilidades, repertório e leitura pública só de
-   aprovada; a tabela de contatos de músico é removida).
-3. **Authentication → Users → Add user**: crie **o seu usuário super
-   admin** (senha forte). Rode a linha do passo 2 no fim do SQL trocando
-   `SEU-EMAIL` (marca `super_admin`). Desligue “Allow new users to sign
-   up”. Outros admins: Add user no Supabase e marque o papel no app
-   (Admin → Cadastro → Acessos (admins)), logado como super admin.
-4. **Settings → API**: copie **Project URL** e a chave **anon public**
-   (nunca a `service_role` — o app recusa).
-5. No app: **Admin → Backup do banco**, cole URL e chave, conecte, entre
-   como admin e clique em **Enviar dados deste aparelho para o banco**.
+   Se o banco já existia, rode o novo de novo: só adiciona/ajusta o que
+   falta (papéis de admin, RLS de escrita só do admin autenticado,
+   leitura pública só de escala aprovada; não apaga escalas).
+3. Crie **o seu usuário super admin** seguindo o passo a passo
+   **Primeiro admin** acima (Authentication → Users → Add user + linha
+   que marca `super_admin` + desligar “Allow new users to sign up”).
+   Outros admins: você cria a conta no Supabase e marca o papel no app
+   (Admin → Cadastro → Acessos), logado como super admin.
+4. **Settings → API**: copie **Project URL** e a chave **publicável**
+   (anon public — nunca a secreta/`service_role`; o app recusa) e cole
+   na linha `SUPABASE_PUBLICO` do `index.html` antes de publicar.
+5. No site, toque em **Admin**, entre com e-mail e senha do Supabase e,
+   se o banco estiver vazio, clique em **Enviar dados deste aparelho
+   para o banco** (Admin → Backup do banco). Daí em diante, tudo que o
+   admin salvar publica para todos; o músico só visualiza, sem login.
 
 ## Instalar como app
 
@@ -350,13 +399,14 @@ escala baixada.
 
 ## Atualizar
 
-Suba os 8 arquivos novos por cima dos antigos no GitHub. Cache
-versionado (`escala-v2.7.3`): os aparelhos pegam a versão nova
-sozinhos. A 2.7.3 não exige SQL novo: se o `supabase.sql` atual já
-foi rodado, não precisa rodar de novo (nomes de culto e modelos de
-WhatsApp ficam no aparelho/backup, sem tabela nova). Vindo de versão mais antiga com Supabase, rode o
-`supabase.sql` uma vez e, logado como admin, envie os dados deste
-aparelho para subir os horários e o histórico locais.
+Suba os 8 arquivos novos por cima dos antigos no GitHub (com a linha
+`SUPABASE_PUBLICO` do `index.html` preenchida). Cache versionado
+(`escala-v2.7.4`): os aparelhos pegam a versão nova sozinhos e o rodapé
+mostra **versão 2.7.4**. Na 2.7.4, rode o `supabase.sql` novo uma vez
+no SQL Editor (ajusta papéis/RLS de segurança, sem apagar escalas) e
+confira se o seu usuário está como `super_admin` (passo 4 do primeiro
+admin). Nomes de culto e modelos de WhatsApp ficam no
+aparelho/backup, sem tabela nova.
 
 ## Backup
 

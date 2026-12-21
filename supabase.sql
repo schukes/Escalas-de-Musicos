@@ -1,10 +1,15 @@
--- Escala de Músicos v2.5 — cole no SQL Editor do Supabase e clique em Run.
+-- Escala de Músicos v2.7.4 — cole no SQL Editor do Supabase e clique em Run.
 -- Músico NÃO tem login/senha: só visualiza escala APROVADA (leitura pública).
 -- Login é só dos admins (papel admin ou super_admin). Pode haver vários admins;
 -- super admin cadastra/rebaixa admins e não pode ser excluído por admin comum.
+-- SEGURANÇA (v2.7.4): não existe criar admin pelo site. Conta nasce só no
+-- painel do Supabase (Authentication > Users), criada pelo dono do projeto;
+-- usuário novo entra SEM papel de admin ('musician') e só o super admin
+-- promove. Escrita: só admin autenticado (RLS). Leitura pública: só escala
+-- aprovada + nomes/instrumentos/ministérios para montar a visualização.
 -- NÃO há cadastro de WhatsApp/e-mail de músico (tabela de contatos é removida).
 -- v2.5: músico só visualiza (sem confirmar presença/pedir troca: RPCs revogadas),
--- horários de culto (início/fim) e ensaio por evento, domingo Louvor+Orquestra.
+-- horários de culto (início/fim) e ensaio (início/fim) por evento, domingo Louvor+Orquestra.
 -- Rascunho, cancelamentos, confirmações, trocas, presença e indisponibilidades:
 -- só admin enxerga. Tabelas de confirmação/troca ficam só como histórico.
 -- Rodar de novo não apaga dados de escala; só adiciona/ajusta o que falta.
@@ -25,7 +30,7 @@ create table if not exists public.events (
   id text primary key, date date not null, time text default '', title text default '',
   ministry_id text references public.ministries(id) on delete set null, notes text default '',
   repertoire text default '', arrival_time text default '',
-  end_time text default '', rehearsal_time text default '',
+  end_time text default '', rehearsal_time text default '', rehearsal_end_time text default '',
   assignments jsonb not null default '[]'::jsonb, ignored_alerts jsonb not null default '[]'::jsonb,
   status text not null default 'aprovada' check (status in ('rascunho','aprovada')),
   approval jsonb, auto_info jsonb
@@ -48,6 +53,7 @@ alter table public.events add column if not exists repertoire text default '';
 alter table public.events add column if not exists arrival_time text default '';
 alter table public.events add column if not exists end_time text default '';
 alter table public.events add column if not exists rehearsal_time text default '';
+alter table public.events add column if not exists rehearsal_end_time text default '';
 update public.events set status='aprovada' where status is null or status not in ('rascunho','aprovada');
 create index if not exists events_status_date_idx on public.events (status, date);
 -- Remove contato de músico de versões anteriores (não expor dados de ninguém):
@@ -146,6 +152,9 @@ create or replace function public.is_super_admin() returns boolean
 language sql security definer set search_path = public stable as $$
   select exists (select 1 from public.profiles where id = auth.uid() and role = 'super_admin');
 $$;
+-- Usuário novo do Auth nasce SEM acesso de admin. Mesmo que o cadastro
+-- público fosse ligado por engano, ninguém vira admin sozinho: promover
+-- é só pelo super admin (app) ou pela linha final deste SQL (dono).
 create or replace function public.handle_new_user() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -282,15 +291,27 @@ grant select, insert, update, delete on public.ministries, public.instruments, p
   public.confirmations, public.confirmation_tokens, public.swap_requests,
   public.unavailabilities, public.attendance to authenticated;
 grant select, update, delete on public.profiles to authenticated;
+-- Ninguém insere perfil pela API (só o gatilho do Auth, no servidor):
+revoke insert on public.profiles from anon, authenticated;
 revoke all on function public.confirm_presence(text,text,text) from public;
 revoke all on function public.request_swap(text,text,text) from public;
 -- v2.5: músico só visualiza — ninguém confirma presença nem pede troca pelo app.
 revoke all on function public.confirm_presence(text,text,text) from anon, authenticated;
 revoke all on function public.request_swap(text,text,text) from anon, authenticated;
 
--- PASSOS FINAIS (uma vez):
--- 1) Authentication > Users: crie o SEU usuário (e-mail + senha forte) = super admin.
--- 2) Rode trocando o e-mail: insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;
--- 3) Authentication > Providers > Email: desligue 'Allow new users to sign up'.
--- 4) Outros admins: Authentication > Users > Add user; depois no app (Admin > Acessos) marque admin/super_admin.
--- 5) No app: Admin > Banco e backup > Project URL + chave anon public (NUNCA service_role), conecte, entre como super admin e envie os dados.
+-- PASSOS FINAIS (uma vez, nesta ordem):
+-- 1) Authentication > Users > Add user: crie o SEU usuário (e-mail + senha forte).
+--    É assim que nasce o primeiro admin — nunca pelo site público.
+-- 2) SQL Editor: rode a linha abaixo trocando SEU-EMAIL pelo seu e-mail
+--    (marca você como super_admin no banco):
+--    insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;
+-- 3) Authentication > Providers > Email: desligue 'Allow new users to sign up',
+--    para ninguém criar conta sozinho.
+-- 4) Settings > API: copie Project URL + chave publicável (anon public).
+--    Cole os dois na linha SUPABASE_PUBLICO do index.html antes de publicar
+--    (chave publicável é pública por design; NUNCA a secreta/service_role).
+-- 5) No site, toque em Admin e entre com seu e-mail e senha do Supabase.
+--    Se o banco estiver vazio, Admin > Backup do banco > Enviar dados.
+-- 6) Outro admin: Authentication > Users > Add user (você cria a conta) e,
+--    logado como super admin no app, Admin > Cadastro > Acessos: marque o
+--    papel Admin/Super admin dele. Admin comum não altera papéis.

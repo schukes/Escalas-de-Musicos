@@ -560,7 +560,7 @@ html[data-theme="dark"][data-color="rosa"]{--accent:#ff8fbf;--accent-soft:#451a3
 <script>
 "use strict";
 /* ============================================================
-   Escala de Músicos — v2.7.3 (21/12/2026)
+   Escala de Músicos — v2.7.4 (21/12/2026)
    Cadastro completo da planilha (26 músicos: categoria, instrumentos,
    ministérios, disponibilidade por semana do mês) + conferência de regras.
    Viewer por músico (seleção gravada no aparelho) + admin.
@@ -647,12 +647,8 @@ html[data-theme="dark"][data-color="rosa"]{--accent:#ff8fbf;--accent-soft:#451a3
    @ (ele marca no grupo) e link da agenda configurável.
    v2.7.1: textos explicativos removidos do app inteiro; ajuda só em
    balão (mouse parado, toque longo no celular ou ícone ? discreto).
-   Primeiro acesso do admin simples: usuário fixo "admin", ele cria a
-   senha (criar + confirmar) e vira super admin — sem senha gerada para
-   copiar. Senha antiga gerada/perdida neste aparelho: a tela de acesso
-   oferece redefinir o super admin sem apagar escalas/músicos (hash
-   PBKDF2 e bloqueio de tentativas mantidos; Supabase tem recuperação
-   própria pelo painel, explicada na tela e no README).
+   (Primeiro acesso local da 2.7.1 foi restringido na 2.7.4: só modo
+   local sem banco; no site público, admin é só pelo Supabase Auth.)
    v2.7.2: grade do primeiro acesso/login do admin alinhada (colunas
    iguais, rótulos numa linha, cartão centrado). Cadastro de nomes de
    culto com recorrência completa em "Quando acontece": qualquer data;
@@ -669,10 +665,23 @@ html[data-theme="dark"][data-color="rosa"]{--accent:#ff8fbf;--accent-soft:#451a3
    celular (ícone em cima do nome). Ordem e conteúdo iguais; as
    subseções de Eventos/Cadastro seguem minimizadas, uma embaixo da
    outra. Abre em Métricas.
+   v2.7.4 (segurança): no site público NÃO existe tela de criar admin.
+   Com o Supabase conectado, admin entra só com e-mail e senha do
+   Supabase Auth e o papel (admin/super_admin) é conferido no banco
+   (profiles + RLS: escrita só de admin autenticado, leitura pública
+   só de escala aprovada). Conta de admin nasce só no painel do
+   Supabase (Authentication → Users), criada pelo dono do projeto;
+   outro admin só ganha papel pela mão do super admin. Admin local
+   (usuário "admin" + senha neste aparelho) só vale em modo local de
+   verdade — arquivo no computador/localhost e SEM banco conectado —
+   e nunca escreve no Supabase. Para os músicos verem as escalas
+   atualizadas sem conectar nada, preencha SUPABASE_PUBLICO abaixo
+   com a Project URL e a chave publicável/anon (pública por design;
+   nunca a secreta/service_role) antes de publicar.
    Dados: modo local (neste aparelho) ou Supabase (banco próprio,
    leitura pública só de escala aprovada, escrita só do admin).
    ============================================================ */
-var APP_VERSION = "2.7.3";
+var APP_VERSION = "2.7.4";
 var LS_STATE = "escalaMusicos.state.v2"; /* v2: cadastro completo + regras da planilha */
 var LS_SELECTED = "escalaMusicos.selectedMusician.v1";
 var LS_ADMIN = "escalaMusicos.adminPass.v1";
@@ -987,11 +996,48 @@ var ui = {
   exportMonth:"", mustChangeAdminId:"", adminSetupReset:false,
   autoOpts:{start:"",duration:"8",sat:true,sun:true,guests:false,reserves:true,g2:false,voz:false,satTime:"19:30",satEnd:"21:00",satRehearsal:"17:30",satRehearsalEnd:"",sunTime:"18:30",sunEnd:"20:30",sunRehearsal:"17:30",sunRehearsalEnd:""}, autoPreview:null
 };
-var sb = loadJSON(LS_SB);          /* {url,key} ou null */
+/* ===== Publicar para todos: preencha ANTES de subir no GitHub =====
+   Project URL + chave PUBLICÁVEL (anon public) do Supabase. Essa chave
+   é pública por design: ela só lê escala aprovada; quem escreve é só
+   admin autenticado, pela RLS do banco. NUNCA cole aqui a chave
+   secreta/service_role. Com isto preenchido, todo visitante já vê as
+   escalas atualizadas, sem conectar nada e sem login. */
+var SUPABASE_PUBLICO = {url:"", key:""};
+function chaveSecreta(key){
+  key=String(key||"");
+  if(key.indexOf("sb_secret_")===0) return true;
+  try{
+    var payload=JSON.parse(atob(key.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));
+    return !!(payload&&payload.role==="service_role");
+  }catch(e){ return false; }
+}
+function configPublicaValida(){
+  var url=String(SUPABASE_PUBLICO.url||"").trim().replace(/\/+$/,"");
+  var key=String(SUPABASE_PUBLICO.key||"").trim();
+  if(!/^https:\/\/.+\.supabase\.co$/.test(url)||key.length<20||chaveSecreta(key)) return null;
+  return {url:url,key:key};
+}
+var sbGuardado = loadJSON(LS_SB);  /* conexão feita neste aparelho */
+var sb = (sbGuardado&&sbGuardado.url&&sbGuardado.key&&!chaveSecreta(sbGuardado.key))
+  ? sbGuardado : configPublicaValida();  /* {url,key} ou null */
 var sbToken = loadJSON(LS_TOKEN);  /* {access,refresh,expires,email,userId} ou null */
 var sbProfile = loadJSON(LS_PROFILE); /* {id,email,role,musician_id} ou null */
 var sbProfileState = sbToken ? (sbProfile ? sbProfile.role : "pendente") : ""; /* admin|musician|pendente */
 var sbStatus = sb ? "conectando" : "local";  /* local|conectando|online|vazio|erro|salvando */
+/* Site público = página servida na internet (GitHub Pages etc.).
+   Modo local de verdade = arquivo no computador ou localhost, e mesmo
+   assim só enquanto NÃO há banco conectado. No site público não há
+   criar admin, login local nem redefinir admin: só Supabase Auth. */
+function isPublicSite(){
+  try{
+    if(!/^https?:$/.test(location.protocol)) return false;
+    var h=String(location.hostname||"").toLowerCase();
+    return h!=="localhost"&&h!=="127.0.0.1"&&h!=="[::1]"&&h!=="::1"&&h!=="";
+  }catch(e){ return false; }
+}
+function localAdminAllowed(){ return !isPublicSite() && !sb; }
+function localAdminSession(){ return localAdminAllowed() ? currentAdminSession() : null; }
+function canAdminPanel(){ return isAdminSession() || !!localAdminSession(); }
 var deferredInstall = null;
 
 function loadJSON(k){ try{ var v=localStorage.getItem(k); return v?JSON.parse(v):null; }catch(e){ return null; } }
@@ -1850,9 +1896,12 @@ var ICONS = {
 function isAdminSession(){ return !!(sb&&sbToken&&(sbProfileState==="admin"||sbProfileState==="super_admin")); }
 function isSuperAdmin(){
   if(sb&&sbToken&&sbProfileState==="super_admin") return true;
-  var sess=currentAdminSession();
+  /* admin local só conta em modo local sem banco — nunca no site
+     público nem com o Supabase conectado */
+  var sess=localAdminSession();
   return !!(sess&&sess.role==="super_admin");
 }
+function isSbSuperAdmin(){ return !!(sb&&sbToken&&sbProfileState==="super_admin"); }
 function isMusicianSession(){ return !!(sb&&sbToken&&(sbProfileState==="musician"||sbProfileState==="pendente")); }
 function navItems(){
   /* músico não tem login: só visualiza escolhendo o nome. Login é só do admin. */
@@ -1881,7 +1930,7 @@ function renderNav(){
 function renderStatus(){
   var pill=$("#statusPill"), txt=$("#statusText");
   pill.className="status-pill";
-  if(!sb){ txt.textContent="Modo local"; pill.setAttribute("data-tip","Dados só neste aparelho"); return; }
+  if(!sb){ txt.textContent=isPublicSite()?"Só visualização":"Modo local"; pill.setAttribute("data-tip",isPublicSite()?"Escalas neste aparelho; admin só pelo Supabase":"Dados só neste aparelho"); return; }
   if(sbStatus==="online"){ pill.classList.add("online"); txt.textContent = isAdminSession() ? "Supabase · admin" : "Escalas atualizadas"; }
   else if(sbStatus==="salvando"){ pill.classList.add("online"); txt.textContent="Salvando no banco…"; }
   else if(sbStatus==="vazio"){ txt.textContent="Supabase vazio"; }
@@ -2183,15 +2232,13 @@ function askModal(title, body, confirmLabel, onConfirm){
     '<button class="btn ghost" data-action="modal-close">Cancelar</button></div>');
   $("#confirmYes").addEventListener("click",function(){ closeModal(); onConfirm(); });
 }
-/* ---------------- admins locais: super admin + admins ----------------
+/* ---------------- admins locais (SÓ modo local, sem banco) ----------------
    Músico não tem login. Admin local: usuário e senha (hash PBKDF2 forte),
-   sessão com expiração de 8h e bloqueio após tentativas. Primeiro acesso
-   simples: usuário fixo "admin" e o próprio admin cria a senha (criar +
-   confirmar) — sem senha gerada para copiar. Esse admin é o super admin
-   e depois cadastra os outros em Admin → Cadastro → Acessos (admins). Se já existir senha
-   antiga (gerada ou esquecida) neste aparelho, a tela de acesso oferece
-   redefinir o super admin sem apagar escalas/músicos.
-   No Supabase, os admins são usuários do Auth com papel admin/super_admin. */
+   sessão com expiração de 8h e bloqueio após tentativas. Ele só existe
+   abrindo o arquivo no computador/localhost e SEM o Supabase conectado:
+   não publica nada e nunca escreve no banco. No site público e com o
+   banco conectado, admin é só usuário do Supabase Auth com papel
+   admin/super_admin conferido em profiles + RLS. */
 function randomSalt(){
   if(window.crypto&&crypto.getRandomValues){
     var a=new Uint8Array(16); crypto.getRandomValues(a);
@@ -2331,8 +2378,37 @@ function adminSetupFormHTML(recovery){
     '</form>';
 }
 function supabaseRecoveryHTML(){
-  if(!sb) return "";
-  return '<div class="note info"><strong>Esqueceu a senha do Supabase?</strong> Redefina em <strong>supabase.com → seu projeto → Authentication → Users</strong>.</div>';
+  return '<div class="note info"><strong>Esqueceu a senha?</strong> Redefina em <strong>supabase.com → seu projeto → Authentication → Users</strong> (clique no seu usuário).</div>';
+}
+/* Primeiro admin: nasce só no painel do Supabase, pela mão do dono do
+   projeto. Não existe cadastro de admin neste site. */
+function firstAdminStepsHTML(){
+  return '<details style="margin-top:16px"><summary style="font-weight:800;cursor:pointer;min-height:44px;display:flex;align-items:center">Primeiro admin? Crie no Supabase (uma vez)</summary>'+
+    '<ol class="steps">'+
+    '<li>Entre em <strong>supabase.com</strong> e abra seu projeto.</li>'+
+    '<li><strong>Authentication → Users → Add user</strong>: seu e-mail + senha forte (marque para confirmar o e-mail automaticamente, se aparecer).</li>'+
+    '<li><strong>SQL Editor → New query</strong>: rode a linha abaixo trocando <code>SEU-EMAIL</code> pelo seu e-mail — é ela que te marca como <strong>super admin</strong> no banco.</li>'+
+    '<li><strong>Authentication → Providers → Email</strong>: desligue <em>“Allow new users to sign up”</em>, para ninguém criar conta sozinho.</li>'+
+    '<li>Volte aqui e entre com esse e-mail e senha.</li></ol>'+
+    '<pre class="sql">insert into public.profiles (id,email,role) select id,email,\'super_admin\' from auth.users where email=\'SEU-EMAIL\' on conflict (id) do update set role=\'super_admin\', email=excluded.email;</pre>'+
+    '<div class="card-actions"><button type="button" class="btn small" data-action="copy-first-admin-sql">Copiar essa linha</button></div></details>';
+}
+function sbConnectFormHTML(){
+  return '<div class="note"><strong>Este aparelho ainda não está conectado ao banco.</strong> Só o admin faz isto, uma vez neste aparelho.</div>'+
+    '<form id="sbConfigForm"><div class="auth-grid">'+
+      '<div class="field"><label for="sbUrl">Project URL (Supabase)</label><input id="sbUrl" placeholder="https://xxxx.supabase.co" autocomplete="off" required></div>'+
+      '<div class="field"><label for="sbKey">Chave publicável (anon public)</label><input id="sbKey" type="password" placeholder="Cole a chave publicável" autocomplete="off" required></div></div>'+
+    '<p class="small muted">Em <strong>supabase.com → seu projeto → Settings → API</strong>. <strong>Nunca</strong> cole a chave secreta/service_role.</p>'+
+    '<button class="btn primary" type="submit" style="width:100%;margin-top:8px">Conectar ao banco</button></form>'+
+    firstAdminStepsHTML();
+}
+function sbLoginFormHTML(){
+  return '<div class="note ok"><strong>Admin entra com e-mail e senha do Supabase.</strong> Não há cadastro de admin neste site.</div>'+
+    '<form id="sbLoginForm"><div class="auth-grid">'+
+      '<div class="field"><label for="sbEmail">E-mail do admin</label><input id="sbEmail" type="email" autocomplete="username" required placeholder="voce@email.com"></div>'+
+      '<div class="field"><label for="sbPass">Senha</label><input id="sbPass" type="password" autocomplete="current-password" required placeholder="Digite a senha"></div></div>'+
+    '<button class="btn primary" type="submit" style="width:100%;margin-top:14px">Entrar</button></form>'+
+    supabaseRecoveryHTML()+firstAdminStepsHTML();
 }
 function localRecoveryHTML(){
   return '<hr style="border:0;border-top:1px solid var(--line);margin:18px 0">'+
@@ -2340,7 +2416,8 @@ function localRecoveryHTML(){
     '<button type="button" class="btn" data-action="admin-recover-open">Redefinir super admin neste aparelho</button>';
 }
 function viewAdminGate(){
-  if(ui.mustChangeAdminId){
+  /* Troca de senha temporária: só admin local, em modo local sem banco */
+  if(ui.mustChangeAdminId&&localAdminAllowed()){
     var acc0=loadAdmins().filter(function(a){return a.id===ui.mustChangeAdminId;})[0];
     return '<div class="auth-wrap"><section class="greet"><h1>Troque a senha</h1></section>'+
       '<div class="card panel auth-card">'+
@@ -2357,39 +2434,43 @@ function viewAdminGate(){
     return '<section class="greet"><h1>Área do admin</h1><p><strong>'+esc(sbToken.email||"admin")+'</strong> ('+(sbProfileState==="super_admin"?"super admin":"admin")+')</p></section>'+
       '<div class="card-actions" style="margin-top:18px"><button class="btn primary" data-action="admin-enter-sb">Abrir o painel</button></div>'+footerHTML();
   }
+  /* Banco conectado (ou site público): admin SÓ pelo Supabase Auth.
+     Nada de criar admin, login local ou redefinir admin aqui. */
+  if(sb||isPublicSite()){
+    var block;
+    if(sbToken&&!isAdminSession()){
+      block='<div class="note"><strong>Este login não é de admin</strong> ('+esc(sbToken.email||"usuário")+'). Ele só visualiza, igual ao músico.</div>'+
+        '<div class="card-actions" style="margin:0 0 6px"><button class="btn ghost" data-action="logout">Sair deste login</button></div>'+
+        supabaseRecoveryHTML()+firstAdminStepsHTML();
+    } else if(sb){
+      block=sbLoginFormHTML();
+    } else {
+      block=sbConnectFormHTML();
+    }
+    return '<div class="auth-wrap"><section class="greet"><h1>Área do admin</h1></section>'+
+      '<div class="card panel auth-card">'+block+'</div></div>'+footerHTML();
+  }
+  /* Modo local de verdade (arquivo/localhost, sem banco): admin deste
+     aparelho. Não publica nada e não escreve no Supabase. */
   var admins=loadAdmins();
   var setup=ui.adminSetupReset||adminSetupNeeded(admins);
   var locked=adminLockedFor();
   var localBlock;
   if(setup){
-    localBlock=adminSetupFormHTML(!!ui.adminSetupReset)+
+    localBlock='<div class="note info"><strong>Modo local (sem banco):</strong> este admin vale só neste aparelho e não publica nada.</div>'+
+      adminSetupFormHTML(!!ui.adminSetupReset)+
       (ui.adminSetupReset?'<div class="card-actions" style="margin-top:12px"><button type="button" class="btn ghost" data-action="admin-setup-cancel">Cancelar recuperação e voltar ao login</button></div>':"");
   } else {
     localBlock=(locked>0?'<div class="note">Login bloqueado. Aguarde <strong>'+locked+'s</strong>.</div>':"")+
       '<form id="adminLoginForm"><div class="auth-grid">'+
-      '<div class="field"><label for="adminUser">Usuário do admin</label><input id="adminUser" autocomplete="username" required placeholder="admin" value="admin"></div>'+
+      '<div class="field"><label for="adminUser">Usuário do admin (local)</label><input id="adminUser" autocomplete="username" required placeholder="admin" value="admin"></div>'+
       '<div class="field"><label for="adminPass">Senha</label><input id="adminPass" type="password" autocomplete="current-password" required placeholder="Digite a senha"></div></div>'+
-      '<button class="btn primary" type="submit" style="width:100%;margin-top:14px">Entrar</button>'+
+      '<button class="btn primary" type="submit" style="width:100%;margin-top:14px">Entrar (modo local)</button>'+
       '</form>'+
       localRecoveryHTML();
   }
-  var sbBlock="";
-  if(sbToken && !isAdminSession()){
-    sbBlock='<div class="note"><strong>Este login do Supabase não é de admin</strong> ('+esc(sbToken.email||"usuário")+').</div>'+
-      supabaseRecoveryHTML()+
-      '<div class="card-actions" style="margin:0 0 14px"><button class="btn ghost" data-action="logout">Sair deste login do Supabase</button></div>';
-  } else if(sb && !sbToken){
-    sbBlock='<hr style="border:0;border-top:1px solid var(--line);margin:18px 0">'+
-      '<h3 style="margin:0 0 6px">Publicar para todos (Supabase)</h3>'+
-      ''+
-      '<form id="sbLoginForm" class="auth-grid" style="margin-bottom:8px">'+
-      '<div class="field"><label for="sbEmail">E-mail do admin (Supabase)</label><input id="sbEmail" type="email" autocomplete="username" required></div>'+
-      '<div class="field"><label for="sbPass">Senha do Supabase</label><input id="sbPass" type="password" autocomplete="current-password" required></div>'+
-      '<div><button class="btn primary" type="submit" style="width:100%">Entrar e publicar</button></div></form>'+
-      supabaseRecoveryHTML();
-  }
   return '<div class="auth-wrap"><section class="greet"><h1>Área do admin</h1></section>'+
-    '<div class="card panel auth-card">'+localBlock+sbBlock+'</div></div>'+footerHTML();
+    '<div class="card panel auth-card">'+localBlock+'</div></div>'+footerHTML();
 }
 
 /* ---------------- admin: painel ---------------- */
@@ -2420,8 +2501,10 @@ function adminSubAccHTML(items){
   }).join("")+'</div>';
 }
 function viewAdmin(){
-  if(ui.adminUnlocked&&!isAdminSession()&&!currentAdminSession()) ui.adminUnlocked=false;
-  if(!ui.adminUnlocked) return viewAdminGate();
+  /* Painel só para admin do Supabase (papel conferido no banco) ou,
+     em modo local sem banco, admin deste aparelho. */
+  if(!canAdminPanel()){ ui.adminUnlocked=false; return viewAdminGate(); }
+  ui.adminUnlocked=true;
   var draftCount=state.events.filter(isDraft).length;
   var naoPosso=(state.confirmations||[]).filter(function(c){return c.status==="nao-posso"&&c.eventDate>=todayISO();}).length;
   /* Estrutura do painel: 1) Métricas 2) Eventos 3) Cadastro
@@ -2453,9 +2536,8 @@ function viewAdmin(){
   var active=sections.filter(function(sec){return sec[0]===ui.adminTab;})[0]||sections[0];
   ui.adminTab=active[0];
   var html='<section class="greet"><h1>Painel do admin</h1><p>'+
-    (isAdminSession() ? "Banco conectado ("+(sbProfileState==="super_admin"?"super admin":"admin")+")."
-      : sb ? "Editando <strong>só neste aparelho</strong>."
-      : "Modo local: alterações <strong>só neste aparelho</strong>.")+'</p></section>'+
+    (isAdminSession() ? "Banco conectado ("+(sbProfileState==="super_admin"?"super admin":"admin")+"): alterações publicam para todos."
+      : "Modo local, sem banco: alterações <strong>só neste aparelho</strong>.")+'</p></section>'+
     '<div class="admin-tabs" role="tablist" aria-label="Seções do painel do admin">'+sections.map(function(sec){
       var on=sec[0]===active[0];
       return '<button type="button" role="tab" id="admin-tab-'+sec[0]+'"'+
@@ -2839,12 +2921,18 @@ function readMusicianDraftFromForm(){
 }
 
 function adminAccess(){
-  var sess=currentAdminSession();
-  var admins=loadAdmins();
-  var superLocal=isSuperAdmin();
+  /* Admin local só existe em modo local sem banco. Com o Supabase
+     conectado (site público), quem manda é o papel no banco e só o
+     super admin do Supabase altera papéis. */
+  var localMode=localAdminAllowed();
+  var sess=localMode?currentAdminSession():null;
+  var admins=localMode?loadAdmins():[];
+  var superLocal=localMode&&isSuperAdmin();
   var html='';
 
-  html+='<div class="card panel"><h3>Admins deste aparelho'+helpTip("Valem só neste aparelho. Para publicar para todos, use os admins do Supabase abaixo.")+'</h3>';
+  if(localMode){
+
+  html+='<div class="card panel"><h3>Admins deste aparelho (modo local)'+helpTip("Valem só neste aparelho, sem banco. Não publicam nada. Para publicar para todos, conecte o Supabase em Backup do banco e entre com e-mail e senha do Supabase.")+'</h3>';
   html+=admins.map(function(a){
     var isSelf=sess&&sess.adminId===a.id;
     return '<div class="list-row"><div class="grow"><div class="t">'+esc(a.name||a.username)+
@@ -2879,8 +2967,13 @@ function adminAccess(){
       '</div><div class="card-actions" style="margin-top:12px"><button class="btn" type="submit">Salvar meus dados</button></div></form>';
   }
   html+='</div>';
+  }
 
-  html+='<div class="card panel"><h3>Admins do Supabase'+helpTip("Publicam para todos. Novo admin: crie em Authentication → Users no Supabase e marque o papel aqui.")+'</h3>';
+  html+='<div class="card panel"><h3>Admins do Supabase'+helpTip("Publicam para todos. Conta nova só nasce no painel do Supabase; o papel quem marca é o super admin, aqui.")+'</h3>';
+  if(isSbSuperAdmin()){
+    html+='<ol class="steps"><li><strong>supabase.com → seu projeto → Authentication → Users → Add user</strong>: e-mail e senha do novo admin.</li>'+
+      '<li>Volte aqui, toque em <strong>Atualizar usuários do Supabase</strong> e marque o papel <strong>Admin</strong> (ou Super admin) dele.</li></ol>';
+  }
   if(sb&&isAdminSession()){
     html+='<div class="card-actions"><button class="btn small" data-action="access-refresh">Atualizar usuários do Supabase</button></div>';
     if(ui.profilesError) html+='<div class="note">'+esc(ui.profilesError)+'</div>';
@@ -2888,7 +2981,7 @@ function adminAccess(){
       var roleLabel=pr.role==="super_admin"?"Super admin":pr.role==="admin"?"Admin":"Sem papel de admin";
       return '<div class="list-row"><div class="grow"><div class="t">'+esc(pr.email||pr.id)+'</div>'+
         '<div class="s">'+roleLabel+(sbToken&&pr.id===sbToken.userId?" · você":"")+'</div></div>'+
-        (superLocal
+        (isSbSuperAdmin()
           ? '<div class="field" style="min-width:180px"><label>Papel</label><select data-profile-role="'+esc(pr.id)+'">'+
             '<option value="musician"'+(pr.role==="musician"?" selected":"")+'>Sem acesso de admin</option>'+
             '<option value="admin"'+(pr.role==="admin"?" selected":"")+'>Admin</option>'+
@@ -2898,8 +2991,10 @@ function adminAccess(){
         '</div>';
     }).join("");
     else if(ui.profiles) html+='<p class="small muted">Nenhum usuário ainda.</p>';
+  } else if(localMode) {
+    html+='<p class="small muted">Sem banco conectado. Conecte em <strong>Backup do banco</strong> e entre com e-mail e senha do Supabase para gerenciar os admins que publicam para todos.</p>'+firstAdminStepsHTML();
   } else {
-    html+='<p class="small muted">Supabase não conectado como admin.</p>';
+    html+='<p class="small muted">Entre como admin do Supabase para ver os papéis.</p>';
   }
   html+='</div>';
 
@@ -4131,10 +4226,15 @@ function readTemplateDraftFromForm(){
 }
 /* ---------------- Supabase: SQL de criação ---------------- */
 var SUPABASE_SQL = [
-"-- Escala de Músicos v2.6.5 — cole no SQL Editor do Supabase e clique em Run.",
+"-- Escala de Músicos v2.7.4 — cole no SQL Editor do Supabase e clique em Run.",
 "-- Músico NÃO tem login/senha: só visualiza escala APROVADA (leitura pública).",
 "-- Login é só dos admins (papel admin ou super_admin). Pode haver vários admins;",
 "-- super admin cadastra/rebaixa admins e não pode ser excluído por admin comum.",
+"-- SEGURANÇA (v2.7.4): não existe criar admin pelo site. Conta nasce só no",
+"-- painel do Supabase (Authentication > Users), criada pelo dono do projeto;",
+"-- usuário novo entra SEM papel de admin ('musician') e só o super admin",
+"-- promove. Escrita: só admin autenticado (RLS). Leitura pública: só escala",
+"-- aprovada + nomes/instrumentos/ministérios para montar a visualização.",
 "-- NÃO há cadastro de WhatsApp/e-mail de músico (tabela de contatos é removida).",
 "-- v2.5: músico só visualiza (sem confirmar presença/pedir troca: RPCs revogadas),",
 "-- horários de culto (início/fim) e ensaio (início/fim) por evento, domingo Louvor+Orquestra.",
@@ -4280,6 +4380,9 @@ var SUPABASE_SQL = [
 "language sql security definer set search_path = public stable as $$",
 "  select exists (select 1 from public.profiles where id = auth.uid() and role = 'super_admin');",
 "$$;",
+"-- Usuário novo do Auth nasce SEM acesso de admin. Mesmo que o cadastro",
+"-- público fosse ligado por engano, ninguém vira admin sozinho: promover",
+"-- é só pelo super admin (app) ou pela linha final deste SQL (dono).",
 "create or replace function public.handle_new_user() returns trigger",
 "language plpgsql security definer set search_path = public as $$",
 "begin",
@@ -4416,18 +4519,30 @@ var SUPABASE_SQL = [
 "  public.confirmations, public.confirmation_tokens, public.swap_requests,",
 "  public.unavailabilities, public.attendance to authenticated;",
 "grant select, update, delete on public.profiles to authenticated;",
+"-- Ninguém insere perfil pela API (só o gatilho do Auth, no servidor):",
+"revoke insert on public.profiles from anon, authenticated;",
 "revoke all on function public.confirm_presence(text,text,text) from public;",
 "revoke all on function public.request_swap(text,text,text) from public;",
 "-- v2.5: músico só visualiza — ninguém confirma presença nem pede troca pelo app.",
 "revoke all on function public.confirm_presence(text,text,text) from anon, authenticated;",
 "revoke all on function public.request_swap(text,text,text) from anon, authenticated;",
 "",
-"-- PASSOS FINAIS (uma vez):",
-"-- 1) Authentication > Users: crie o SEU usuário (e-mail + senha forte) = super admin.",
-"-- 2) Rode trocando o e-mail: insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;",
-"-- 3) Authentication > Providers > Email: desligue 'Allow new users to sign up'.",
-"-- 4) Outros admins: Authentication > Users > Add user; depois no app (Admin > Cadastro > Acessos) marque admin/super_admin.",
-"-- 5) No app: Admin > Backup do banco > Project URL + chave anon public (NUNCA service_role), conecte, entre como super admin e envie os dados."
+"-- PASSOS FINAIS (uma vez, nesta ordem):",
+"-- 1) Authentication > Users > Add user: crie o SEU usuário (e-mail + senha forte).",
+"--    É assim que nasce o primeiro admin — nunca pelo site público.",
+"-- 2) SQL Editor: rode a linha abaixo trocando SEU-EMAIL pelo seu e-mail",
+"--    (marca você como super_admin no banco):",
+"--    insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;",
+"-- 3) Authentication > Providers > Email: desligue 'Allow new users to sign up',",
+"--    para ninguém criar conta sozinho.",
+"-- 4) Settings > API: copie Project URL + chave publicável (anon public).",
+"--    Cole os dois na linha SUPABASE_PUBLICO do index.html antes de publicar",
+"--    (chave publicável é pública por design; NUNCA a secreta/service_role).",
+"-- 5) No site, toque em Admin e entre com seu e-mail e senha do Supabase.",
+"--    Se o banco estiver vazio, Admin > Backup do banco > Enviar dados.",
+"-- 6) Outro admin: Authentication > Users > Add user (você cria a conta) e,",
+"--    logado como super admin no app, Admin > Cadastro > Acessos: marque o",
+"--    papel Admin/Super admin dele. Admin comum não altera papéis."
 ].join("\n");
 
 function adminDatabase(){
@@ -4448,9 +4563,11 @@ function adminDatabase(){
     '<ol class="steps">'+
     '<li><strong>supabase.com</strong> → <strong>New project</strong>.</li>'+
     '<li><strong>SQL Editor → New query</strong>: cole o código abaixo → <strong>Run</strong>.</li>'+
-    '<li><strong>Authentication → Users → Add user</strong>: seu e-mail + senha. Rode a linha final do código com seu e-mail.</li>'+
-    '<li><strong>Authentication → Providers → Email</strong>: desligue <em>“Allow new users to sign up”</em>.</li>'+
-    '<li><strong>Settings → API</strong>: copie <strong>Project URL</strong> e chave <strong>anon public</strong> para o passo 2.</li>'+
+    '<li><strong>Authentication → Users → Add user</strong>: crie <strong>o seu usuário</strong> (e-mail + senha forte). É assim que nasce o primeiro admin — nunca pelo site.</li>'+
+    '<li><strong>SQL Editor</strong>: rode a linha final do código trocando <code>SEU-EMAIL</code> pelo seu e-mail (te marca <strong>super admin</strong> no banco).</li>'+
+    '<li><strong>Authentication → Providers → Email</strong>: desligue <em>“Allow new users to sign up”</em>, para ninguém criar conta sozinho.</li>'+
+    '<li><strong>Settings → API</strong>: copie <strong>Project URL</strong> e a chave <strong>publicável (anon public)</strong> para o passo 2.</li>'+
+    '<li>Antes de subir no GitHub, cole URL + chave publicável na linha <code>SUPABASE_PUBLICO</code> do <code>index.html</code> — aí todo músico já vê as escalas atualizadas, sem conectar nada. Essa chave é pública por design; a secreta/service_role nunca vai no site.</li>'+
     '</ol>'+
     '<div class="card-actions"><button class="btn small primary" data-action="copy-sql">Copiar o código SQL</button>'+
     '<button class="btn small" data-action="download-sql">Baixar supabase.sql</button></div>'+
@@ -4459,21 +4576,21 @@ function adminDatabase(){
   '<div class="card panel"><h3>2 · Conectar este app ao banco</h3>'+
     '<form id="sbConfigForm"><div class="grid2">'+
       '<div class="field"><label for="sbUrl">Project URL</label><input id="sbUrl" placeholder="https://xxxx.supabase.co" value="'+esc(sb?sb.url:"")+'" autocomplete="off"></div>'+
-      '<div class="field"><label for="sbKey">Chave anon public</label><input id="sbKey" type="password" placeholder="eyJ…" value="'+esc(sb?sb.key:"")+'" autocomplete="off"></div>'+
-    '</div><p class="small muted"><strong>Nunca cole a chave <em>service_role</em>.</strong></p>'+
+      '<div class="field"><label for="sbKey">Chave publicável (anon public)</label><input id="sbKey" type="password" placeholder="Cole a chave publicável" value="'+esc(sb?sb.key:"")+'" autocomplete="off"></div>'+
+    '</div><p class="small muted"><strong>Nunca cole a chave secreta/service_role</strong> — o app recusa. Depois de conectar, o admin entra com e-mail e senha do Supabase; admin local não publica nada.</p>'+
     '<div class="card-actions"><button class="btn primary" type="submit">Conectar e testar</button>'+
-    (sb?'<button class="btn ghost" type="button" data-action="sb-disconnect">Desconectar (voltar ao modo local)</button>':"")+
+    (sb?'<button class="btn ghost" type="button" data-action="sb-disconnect">Desconectar neste aparelho</button>':"")+
+    (sb?'<button class="btn ghost" type="button" data-action="copy-public-config">Copiar linha SUPABASE_PUBLICO</button>':"")+
     '</div></form>'+
-    (sb&&sbToken?'<div class="card-actions" style="margin-top:10px"><button class="btn gold" data-action="sb-push-now">Enviar dados deste aparelho para o banco</button>'+
+    (isAdminSession()?'<div class="card-actions" style="margin-top:10px"><button class="btn gold" data-action="sb-push-now">Enviar dados deste aparelho para o banco</button>'+
       '<button class="btn" data-action="sb-pull-now">Baixar dados do banco agora</button></div>':"")+
-    (sb&&!sbToken?'<div class="card-actions" style="margin-top:10px"><button class="btn" data-action="sb-pull-now">Baixar dados do banco agora</button></div>':"")+
   '</div>'+
   '<div class="card panel"><h3>Backup e senha</h3>'+
     ''+
     '<div class="card-actions">'+
       '<button class="btn small" data-action="export-json">Exportar backup (.json)</button>'+
       '<label class="btn small" style="cursor:pointer">Importar backup<input type="file" id="importFile" accept=".json,application/json" hidden></label>'+
-      '<button class="btn small ghost" data-action="change-pass">Minha senha de admin</button>'+
+      (localAdminAllowed()?'<button class="btn small ghost" data-action="change-pass">Minha senha de admin (local)</button>':"")+
       '<button class="btn small danger" data-action="reset-seed">Restaurar escalas originais</button>'+
     '</div>'+
   '</div>';
@@ -5299,7 +5416,7 @@ var actions={
     });
   },
   "access-save":function(el){
-    if(!isSuperAdmin()){ toast("Só o super admin altera papéis no Supabase."); return; }
+    if(!isSbSuperAdmin()){ toast("Só o super admin do Supabase altera papéis."); return; }
     var id=el.getAttribute("data-id");
     var roleEl=document.querySelector('[data-profile-role="'+id+'"]');
     var role=roleEl?roleEl.value:"musician";
@@ -5446,7 +5563,7 @@ var actions={
   },
 
   "admin-reset-pass":function(el){
-    if(!isSuperAdmin()){ toast("Só o super admin redefine senha de admin."); return; }
+    if(!localAdminAllowed()||!isSuperAdmin()){ toast("Senha de admin local só se redefine em modo local, pelo super admin local."); return; }
     var list=loadAdmins(), acc=list.filter(function(a){return a.id===el.getAttribute("data-id");})[0];
     if(!acc) return;
     var pass=generatePassword();
@@ -5462,7 +5579,7 @@ var actions={
     copyText("Usuário: "+el.getAttribute("data-user")+"\nSenha temporária: "+el.getAttribute("data-pass"),"Copiado. Passe ao admin por canal privado.");
   },
   "admin-delete":function(el){
-    if(!isSuperAdmin()){ toast("Admin comum não exclui admin — e nunca um super admin."); return; }
+    if(!localAdminAllowed()||!isSuperAdmin()){ toast("Admin local só se exclui em modo local, pelo super admin local."); return; }
     var list=loadAdmins(), acc=list.filter(function(a){return a.id===el.getAttribute("data-id");})[0];
     if(!acc) return;
     var sess=currentAdminSession();
@@ -5476,6 +5593,7 @@ var actions={
     });
   },
   "admin-recover-open":function(){
+    if(!localAdminAllowed()){ toast("No site público não há redefinir admin. A senha do admin é a do Supabase (Authentication → Users)."); return; }
     openModal('<h2>Redefinir super admin neste aparelho?</h2>'+
       ''+
       '<ul class="steps"><li><strong>Não apaga</strong> escalas, músicos, padrões nem os outros admins deste aparelho.</li>'+
@@ -5795,15 +5913,29 @@ var actions={
   },
 
   "copy-sql":function(){ copyText(SUPABASE_SQL,"Código SQL copiado! Cole no SQL Editor do Supabase e clique em Run."); },
+  "copy-first-admin-sql":function(){
+    copyText("insert into public.profiles (id,email,role) select id,email,'super_admin' from auth.users where email='SEU-EMAIL' on conflict (id) do update set role='super_admin', email=excluded.email;",
+      "Linha copiada! Cole no SQL Editor do Supabase trocando SEU-EMAIL pelo seu e-mail.");
+  },
+  "copy-public-config":function(){
+    if(!sb){ toast("Conecte o banco primeiro."); return; }
+    copyText('var SUPABASE_PUBLICO = {url:"'+sb.url+'", key:"'+sb.key+'"};',
+      "Linha copiada! Cole no lugar da linha SUPABASE_PUBLICO do index.html antes de subir no GitHub.");
+  },
   "download-sql":function(){ downloadFile("supabase.sql",SUPABASE_SQL,"text/plain;charset=utf-8"); toast("Arquivo supabase.sql baixado."); },
   "sb-disconnect":function(){
-    askModal("Desconectar do banco?","O app volta ao modo local neste aparelho. As escalas continuam no Supabase e a cópia atual fica salva aqui.","Desconectar",function(){
-      sb=null; sbToken=null; sbProfile=null; sbProfileState=""; sbStatus="local";
+    askModal("Desconectar do banco neste aparelho?","Você sai do login de admin e a conexão guardada neste aparelho é apagada. As escalas continuam no Supabase.","Desconectar",function(){
+      sbToken=null; sbProfile=null; sbProfileState=""; ui.adminUnlocked=false; ui.profiles=null;
       try{ localStorage.removeItem(LS_SB); localStorage.removeItem(LS_TOKEN); localStorage.removeItem(LS_PROFILE); }catch(e){}
-      render(); toast("Desconectado. Modo local ativo.");
+      sb=configPublicaValida(); sbStatus=sb?"conectando":"local";
+      ui.view="admin"; render();
+      if(sb) sbPull().then(function(){ render(); });
+      toast(sb?"Desconectado deste aparelho. O site continua lendo as escalas públicas do banco."
+              :"Desconectado. "+(isPublicSite()?"Para editar, conecte o banco e entre como admin do Supabase.":"Modo local ativo."));
     });
   },
   "sb-push-now":function(){
+    if(!isAdminSession()){ toast("Só admin do Supabase publica no banco. Entre com e-mail e senha do Supabase."); return; }
     toast("Enviando para o banco…");
     sbPush().then(function(ok){ if(ok){ toast("Dados enviados! Todos já veem essas escalas."); render(); } });
   },
@@ -6015,6 +6147,7 @@ document.addEventListener("submit",function(ev){
   var form=ev.target;
   if(form.id==="adminSetupForm"){
     ev.preventDefault();
+    if(!localAdminAllowed()){ toast("Não há criar admin no site público. Admin entra com e-mail e senha do Supabase."); render(); return; }
     var sp1=$("#setupPass").value, sp2=$("#setupPass2").value;
     if(sp1.length<8){ toast("Use uma senha com pelo menos 8 caracteres."); return; }
     if(sp1!==sp2){ toast("As senhas não conferem. Digite a mesma senha nos dois campos."); return; }
@@ -6042,6 +6175,7 @@ document.addEventListener("submit",function(ev){
   }
   else if(form.id==="adminLoginForm"){
     ev.preventDefault();
+    if(!localAdminAllowed()){ toast("Login local não vale com o banco conectado nem no site público. Use e-mail e senha do Supabase."); render(); return; }
     var locked=adminLockedFor();
     if(locked>0){ toast("Muitas tentativas erradas. Aguarde "+locked+"s e tente de novo."); return; }
     var username=$("#adminUser").value.trim().toLowerCase();
@@ -6066,6 +6200,7 @@ document.addEventListener("submit",function(ev){
   }
   else if(form.id==="adminMustChangeForm"){
     ev.preventDefault();
+    if(!localAdminAllowed()){ ui.mustChangeAdminId=""; toast("Admin do site público entra com e-mail e senha do Supabase."); render(); return; }
     var p1=$("#mcPass").value, p2=$("#mcPass2").value;
     if(p1.length<8){ toast("Use uma senha com pelo menos 8 caracteres."); return; }
     if(p1!==p2){ toast("As senhas não conferem."); return; }
@@ -6084,6 +6219,7 @@ document.addEventListener("submit",function(ev){
   }
   else if(form.id==="sbLoginForm"){
     ev.preventDefault();
+    if(!sb){ toast("Conecte o banco primeiro (Project URL + chave publicável)."); render(); return; }
     var email=$("#sbEmail").value.trim(), pass=$("#sbPass").value;
     toast("Entrando…");
     sbLogin(email,pass).then(function(){ return afterLogin(); })
@@ -6091,7 +6227,7 @@ document.addEventListener("submit",function(ev){
   }
   else if(form.id==="createAdminForm"){
     ev.preventDefault();
-    if(!isSuperAdmin()){ toast("Só o super admin cadastra admins."); return; }
+    if(!localAdminAllowed()||!isSuperAdmin()){ toast("Admin que publica nasce no Supabase (Authentication → Users) e só o super admin marca o papel."); return; }
     var username=$("#newAdminUser").value.trim().toLowerCase().replace(/\s+/g,".");
     var list=loadAdmins();
     if(!/^[a-z0-9._-]{3,40}$/.test(username)){ toast("Usuário: 3 a 40 letras/números, sem espaço."); return; }
@@ -6111,6 +6247,7 @@ document.addEventListener("submit",function(ev){
   }
   else if(form.id==="myAdminForm"){
     ev.preventDefault();
+    if(!localAdminAllowed()){ toast("Dados do admin do Supabase se alteram no painel do Supabase."); render(); return; }
     var sess=currentAdminSession(); if(!sess){ toast("Sessão expirada. Entre de novo."); render(); return; }
     var list3=loadAdmins(), me=list3.filter(function(a){return a.id===sess.adminId;})[0];
     if(!me) return;
@@ -6280,38 +6417,45 @@ document.addEventListener("submit",function(ev){
     ev.preventDefault();
     var url=$("#sbUrl").value.trim().replace(/\/+$/,"");
     var key=$("#sbKey").value.trim();
-    if(!/^https:\/\/.+\.supabase\.co$/.test(url)){ toast("A URL deve ser parecida com https://xxxx.supabase.co"); return; }
-    if(key.length<20){ toast("Cole a chave anon public completa."); return; }
-    try{
-      var payload=JSON.parse(atob(key.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));
-      if(payload&&payload.role==="service_role"){
-        toast("⛔ Essa é a chave service_role — ela ignora toda a segurança. Cole a chave anon public.");
-        return;
-      }
-    }catch(e){}
-    sb={url:url,key:key};
-    try{ localStorage.setItem(LS_SB,JSON.stringify(sb)); }catch(e){}
-    toast("Testando a conexão…");
-    if(!sbToken){
-      sbPull().then(function(){
-        render();
-        toast(sbStatus==="online"
-          ? "Banco conectado. Músico já visualiza sem login; entre como admin para publicar alterações."
-          : "Banco salvo, mas não respondeu. Confira se rodou o SQL novo e se a URL/chave estão certas.");
-      });
+    if(!/^https:\/\/.+\.supabase\.co$/.test(url)){ toast("A URL deve ser parecida com https://xxxx.supabase.co (sem nada depois do .co)"); return; }
+    if(key.length<20){ toast("Cole a chave publicável (anon public) completa."); return; }
+    if(chaveSecreta(key)){
+      toast("⛔ Essa é a chave secreta/service_role — ela ignora toda a segurança. Cole a chave publicável (anon public).");
       return;
     }
-    fetchProfile().then(function(){ return sbPull(); }).then(function(pulled){
-      render();
-      if(sbStatus==="online") toast("Conectado! Escalas baixadas do banco.");
-      else if(sbStatus==="vazio") toast("Conectado, mas o banco está vazio. Entre como admin e envie os dados deste aparelho.");
-      else toast("Não consegui conectar. Confira se rodou o SQL novo e se a URL/chave estão certas.");
-    });
+    var trocouProjeto=!!(sb&&sb.url!==url);
+    sb={url:url,key:key};
+    try{ localStorage.setItem(LS_SB,JSON.stringify(sb)); }catch(e){}
+    if(trocouProjeto&&sbToken){
+      /* login era do projeto antigo: não vale no novo */
+      sbToken=null; sbProfile=null; sbProfileState=""; ui.profiles=null;
+      try{ localStorage.removeItem(LS_TOKEN); localStorage.removeItem(LS_PROFILE); }catch(e){}
+    }
+    toast("Testando a conexão…");
+    var depois=function(){
+      if(isAdminSession()){
+        ui.adminUnlocked=true; render();
+        toast(sbStatus==="online" ? "Conectado como admin! Escalas baixadas do banco."
+          : sbStatus==="vazio" ? "Conectado como admin, mas o banco está vazio. Envie os dados deste aparelho em Backup do banco."
+          : "Não consegui falar com o banco. Confira se rodou o SQL novo e se a URL/chave estão certas.");
+      } else {
+        /* conectar NÃO vira admin: painel só depois do login do Supabase */
+        ui.adminUnlocked=false; ui.view="admin"; render();
+        toast(sbStatus==="online"||sbStatus==="vazio"
+          ? "Banco conectado. Agora entre com seu e-mail e senha do Supabase para abrir o painel."
+          : "Banco salvo, mas não respondeu. Confira se rodou o SQL novo e se a URL/chave estão certas.");
+      }
+    };
+    if(sbToken){ fetchProfile().then(function(){ return sbPull(); }).then(depois); }
+    else sbPull().then(depois);
   }
 });
 
 /* ---------------- render + início ---------------- */
 function render(){
+  /* fonte única da verdade: painel/ações de admin só com papel válido
+     (Supabase) ou admin local em modo local sem banco */
+  ui.adminUnlocked=canAdminPanel();
   renderNav();
   var app=$("#app");
   if(ui.view==="login") app.innerHTML=viewLogin();
@@ -6319,9 +6463,12 @@ function render(){
   else if(ui.view==="mine") app.innerHTML=viewMine();
   else if(ui.view==="all") app.innerHTML=viewAll();
   else if(ui.view==="admin") app.innerHTML=viewAdmin();
-  else if(ui.view==="eventEdit") app.innerHTML=viewEventEdit();
-  else if(ui.view==="templateEdit") app.innerHTML=viewTemplateEdit();
-  else if(ui.view==="musicianEdit") app.innerHTML=viewMusicianEdit();
+  else if(ui.view==="eventEdit"||ui.view==="templateEdit"||ui.view==="musicianEdit"){
+    if(!canAdminPanel()){ ui.adminUnlocked=false; app.innerHTML=viewAdminGate(); }
+    else if(ui.view==="eventEdit") app.innerHTML=viewEventEdit();
+    else if(ui.view==="templateEdit") app.innerHTML=viewTemplateEdit();
+    else app.innerHTML=viewMusicianEdit();
+  }
   else app.innerHTML=viewSelect();
 }
 window.addEventListener("beforeinstallprompt",function(e){
@@ -6340,7 +6487,7 @@ window.addEventListener("beforeinstallprompt",function(e){
       navigator.serviceWorker.register("sw.js").catch(function(){});
     }
   }catch(e){}
-  if(currentAdminSession()) ui.adminUnlocked=true;
+  if(localAdminSession()) ui.adminUnlocked=true;
   ui.view = musicianById(ui.selectedId) ? "mine" : "select";
   render();
   if(sb&&!sbToken){
@@ -6351,7 +6498,7 @@ window.addEventListener("beforeinstallprompt",function(e){
       if(!sbToken){ render(); return null; }
       return fetchProfile().then(function(){ return sbPull(); });
     }).then(function(pulled){
-      if(sbToken&&isAdminSession()) ui.adminUnlocked=true;
+      ui.adminUnlocked=canAdminPanel();
       render();
     });
   }

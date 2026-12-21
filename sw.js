@@ -1,5 +1,5 @@
-/* Escala de Músicos — service worker · cache escala-v2.7.3 */
-var CACHE = "escala-v2.7.3";
+/* Escala de Músicos — service worker · cache escala-v2.7.4 */
+var CACHE = "escala-v2.7.4";
 var SHELL = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 self.addEventListener("install", function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
