@@ -1,6 +1,6 @@
 # Escala de Músicos
 
-Aplicativo para organizar as escalas dos músicos dos ministérios Freedom, Louvor Domingo e Orquestra.
+Aplicativo para organizar as escalas dos músicos dos ministérios de louvor.
 
 ## O que ele faz
 
