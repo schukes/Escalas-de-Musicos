@@ -1,4 +1,4 @@
--- Escala de Músicos v2.7.4 — cole no SQL Editor do Supabase e clique em Run.
+-- Escala de Músicos v2.7.5 — cole no SQL Editor do Supabase e clique em Run.
 -- Músico NÃO tem login/senha: só visualiza escala APROVADA (leitura pública).
 -- Login é só dos admins (papel admin ou super_admin). Pode haver vários admins;
 -- super admin cadastra/rebaixa admins e não pode ser excluído por admin comum.
@@ -24,6 +24,7 @@ create table if not exists public.musicians (
   availability jsonb not null default '{"sat":[false,false,false,false,false],"sun":[false,false,false,false,false]}'::jsonb,
   notes text default '', schedule_note text default '',
   schedule_rules jsonb not null default '[]'::jsonb,
+  ignored_cadastro_warnings jsonb not null default '[]'::jsonb,
   birthday text default '' check (birthday = '' or birthday ~ '^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
 );
 create table if not exists public.events (
@@ -44,6 +45,7 @@ alter table public.musicians add column if not exists availability jsonb not nul
 alter table public.musicians add column if not exists notes text default '';
 alter table public.musicians add column if not exists schedule_note text default '';
 alter table public.musicians add column if not exists schedule_rules jsonb not null default '[]'::jsonb;
+alter table public.musicians add column if not exists ignored_cadastro_warnings jsonb not null default '[]'::jsonb;
 alter table public.musicians add column if not exists birthday text default '';
 alter table public.events add column if not exists ignored_alerts jsonb not null default '[]'::jsonb;
 alter table public.events add column if not exists status text not null default 'aprovada';
@@ -181,50 +183,11 @@ drop trigger if exists protect_last_super_admin on public.profiles;
 create trigger protect_last_super_admin before update or delete on public.profiles
   for each row execute function public.protect_last_super_admin();
 
--- Confirmação/troca sem login, só com código pessoal gerado pelo admin.
-create or replace function public.confirm_presence(p_token text, p_status text, p_note text default '')
-returns jsonb language plpgsql security definer set search_path = public as $$
-declare tok public.confirmation_tokens%rowtype; ev public.events%rowtype; inst text;
-begin
-  if p_status not in ('confirmado','nao-posso') then raise exception 'status inválido'; end if;
-  select * into tok from public.confirmation_tokens
-    where token_hash = encode(digest(upper(regexp_replace(coalesce(p_token,''),'[^a-zA-Z0-9]','','g')),'sha256'),'hex')
-      and (expires_at is null or expires_at > now())
-    limit 1;
-  if not found then raise exception 'código inválido ou vencido'; end if;
-  select * into ev from public.events where id = tok.event_id and coalesce(status,'aprovada') = 'aprovada';
-  if not found then raise exception 'escala não encontrada'; end if;
-  select a->>'instrumentId' into inst from jsonb_array_elements(ev.assignments) a
-    where a->>'musicianId' = tok.musician_id limit 1;
-  if inst is null then raise exception 'músico não está nesta escala'; end if;
-  insert into public.confirmations (id,event_id,musician_id,status,note,event_date,ministry_id,instrument_id)
-  values ('cfm-' || replace(gen_random_uuid()::text,'-',''), tok.event_id, tok.musician_id,
-          p_status, left(coalesce(p_note,''),300), ev.date, ev.ministry_id, inst);
-  return jsonb_build_object('ok',true,'event_id',tok.event_id,'musician_id',tok.musician_id);
-end; $$;
-create or replace function public.request_swap(p_token text, p_substitute_id text default null, p_note text default '')
-returns jsonb language plpgsql security definer set search_path = public as $$
-declare tok public.confirmation_tokens%rowtype; ev public.events%rowtype; inst text;
-begin
-  select * into tok from public.confirmation_tokens
-    where token_hash = encode(digest(upper(regexp_replace(coalesce(p_token,''),'[^a-zA-Z0-9]','','g')),'sha256'),'hex')
-      and (expires_at is null or expires_at > now())
-    limit 1;
-  if not found then raise exception 'código inválido ou vencido'; end if;
-  select * into ev from public.events where id = tok.event_id and coalesce(status,'aprovada') = 'aprovada';
-  if not found then raise exception 'escala não encontrada'; end if;
-  select a->>'instrumentId' into inst from jsonb_array_elements(ev.assignments) a
-    where a->>'musicianId' = tok.musician_id limit 1;
-  if inst is null then raise exception 'músico não está nesta escala'; end if;
-  if p_substitute_id is not null and not exists (select 1 from public.musicians where id = p_substitute_id) then
-    raise exception 'substituto inválido';
-  end if;
-  delete from public.swap_requests where event_id = tok.event_id and musician_id = tok.musician_id and status = 'pendente';
-  insert into public.swap_requests (id,event_id,musician_id,substitute_id,instrument_id,status,note,event_date)
-  values ('trc-' || replace(gen_random_uuid()::text,'-',''), tok.event_id, tok.musician_id,
-          p_substitute_id, inst, 'pendente', left(coalesce(p_note,''),400), ev.date);
-  return jsonb_build_object('ok',true,'event_id',tok.event_id,'musician_id',tok.musician_id);
-end; $$;
+-- Músico só visualiza (desde a v2.5): as RPCs antigas de confirmação/
+-- troca com código são removidas do banco. O histórico já registrado
+-- nas tabelas confirmations/swap_requests continua, só para o admin.
+drop function if exists public.confirm_presence(text,text,text);
+drop function if exists public.request_swap(text,text,text);
 
 alter table public.ministries enable row level security;
 alter table public.instruments enable row level security;
@@ -272,7 +235,7 @@ create policy "super gerencia perfis" on public.profiles for update to authentic
 drop policy if exists "admin apaga perfis" on public.profiles;
 drop policy if exists "super apaga perfis" on public.profiles;
 create policy "super apaga perfis" on public.profiles for delete to authenticated using (public.is_super_admin());
--- Confirmações/trocas: sem insert direto; só via RPC com código. Ler/decidir: admin.
+-- Confirmações/trocas (histórico): ler/decidir só admin.
 drop policy if exists "confirmacoes registro" on public.confirmations;
 drop policy if exists "confirmacoes admin" on public.confirmations;
 create policy "confirmacoes admin" on public.confirmations for all to authenticated
@@ -293,11 +256,6 @@ grant select, insert, update, delete on public.ministries, public.instruments, p
 grant select, update, delete on public.profiles to authenticated;
 -- Ninguém insere perfil pela API (só o gatilho do Auth, no servidor):
 revoke insert on public.profiles from anon, authenticated;
-revoke all on function public.confirm_presence(text,text,text) from public;
-revoke all on function public.request_swap(text,text,text) from public;
--- v2.5: músico só visualiza — ninguém confirma presença nem pede troca pelo app.
-revoke all on function public.confirm_presence(text,text,text) from anon, authenticated;
-revoke all on function public.request_swap(text,text,text) from anon, authenticated;
 
 -- PASSOS FINAIS (uma vez, nesta ordem):
 -- 1) Authentication > Users > Add user: crie o SEU usuário (e-mail + senha forte).

@@ -560,7 +560,7 @@ html[data-theme="dark"][data-color="rosa"]{--accent:#ff8fbf;--accent-soft:#451a3
 <script>
 "use strict";
 /* ============================================================
-   Escala de Músicos — v2.7.4 (21/12/2026)
+   Escala de Músicos — v2.7.5 (21/12/2026)
    Cadastro completo da planilha (26 músicos: categoria, instrumentos,
    ministérios, disponibilidade por semana do mês) + conferência de regras.
    Viewer por músico (seleção gravada no aparelho) + admin.
@@ -678,10 +678,22 @@ html[data-theme="dark"][data-color="rosa"]{--accent:#ff8fbf;--accent-soft:#451a3
    atualizadas sem conectar nada, preencha SUPABASE_PUBLICO abaixo
    com a Project URL e a chave publicável/anon (pública por design;
    nunca a secreta/service_role) antes de publicar.
+   v2.7.5 (auditoria): aviso de cadastro derivado dos dados atuais
+   (observação × disponibilidade) — apagar a observação ou corrigir a
+   disponibilidade faz o aviso sumir; "ignorar este aviso" fica registrado
+   e o registro de divergência resolvida é limpo na migração (aparelho,
+   backup e banco). Revisão geral: código morto de confirmação/troca
+   removido (inclusive as RPCs no SQL), trava central de ações/formulários
+   do admin, sessão local conferida no cadastro, sincronização em fila
+   (pull não atropela salvamento, token renova em 401), dado antigo/nulo e
+   data inválida não derrubam o app, presença nas métricas por culto e no
+   período, CSV sem fórmula, Google Agenda virando a meia-noite, aviso de
+   ensaio × horário especial, modal com Esc/foco preso e importação de
+   backup validada antes de substituir.
    Dados: modo local (neste aparelho) ou Supabase (banco próprio,
    leitura pública só de escala aprovada, escrita só do admin).
    ============================================================ */
-var APP_VERSION = "2.7.4";
+var APP_VERSION = "2.7.5";
 var LS_STATE = "escalaMusicos.state.v2"; /* v2: cadastro completo + regras da planilha */
 var LS_SELECTED = "escalaMusicos.selectedMusician.v1";
 var LS_ADMIN = "escalaMusicos.adminPass.v1";
@@ -987,7 +999,7 @@ function seedState(){
 var state = loadState();
 var ui = {
   view:"select",            /* select | mine | all | admin | eventEdit | templateEdit */
-  selectedId: localStorage.getItem(LS_SELECTED) || "",
+  selectedId: (function(){ try{ return localStorage.getItem(LS_SELECTED)||""; }catch(e){ return ""; } })(),
   adminUnlocked:false, adminTab:"", adminSub:"",
   search:"", ministryFilter:[], showPast:false, allShowPast:false,
   draftEvent:null, draftPair:null, draftPairIsNew:false, draftPairManual:false, draftExtraLines:[], draftJoinId:"", draftGroupIds:[], newScale:{date:"",title:"",ministries:null}, draftTemplate:null, draftMusician:null, draftIsNew:false, adminSearch:"", profiles:null, profilesError:"",
@@ -1002,7 +1014,7 @@ var ui = {
    admin autenticado, pela RLS do banco. NUNCA cole aqui a chave
    secreta/service_role. Com isto preenchido, todo visitante já vê as
    escalas atualizadas, sem conectar nada e sem login. */
-var SUPABASE_PUBLICO = {url:"https://ekjwisyrlrjswkauxiin.supabase.co", key:"sb_publishable_gG4skY5Z5z6RxMLa8JE85Q_o0sCA5G2"};
+var SUPABASE_PUBLICO = {url:"", key:""};
 function chaveSecreta(key){
   key=String(key||"");
   if(key.indexOf("sb_secret_")===0) return true;
@@ -1065,6 +1077,13 @@ function todayISO(){
   return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 }
 function parseDate(iso){ var p=String(iso).split("-"); return new Date(+p[0], (+p[1])-1, +p[2], 12, 0, 0); }
+/* data de verdade (2026-13-40 não passa): formato + dia existe no mês */
+function validISODate(iso){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(iso||""))) return false;
+  var p=String(iso).split("-"), d=parseDate(iso);
+  return d.getFullYear()===+p[0] && d.getMonth()===+p[1]-1 && d.getDate()===+p[2];
+}
+function isoOrEmpty(v){ return validISODate(v)?String(v):""; }
 function fmtWeekday(iso){ return parseDate(iso).toLocaleDateString("pt-BR",{weekday:"long"}); }
 function fmtShort(iso){ return parseDate(iso).toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric"}); }
 function fmtLong(iso){
@@ -1145,9 +1164,11 @@ function defaultTimesFor(iso){
   return {time:"",endTime:"",rehearsalTime:"",rehearsalEndTime:""};
 }
 function ministryNameNorm(id){ var m=ministryById(id); return m?norm(m.name):""; }
-function isGeralMinistry(id){ return ministryNameNorm(id)==="geral"; }
-function isLouvorMinistry(id){ return ministryNameNorm(id).indexOf("louvor")>=0; }
-function isOrquestraMinistry(id){ return ministryNameNorm(id).indexOf("orquestra")>=0; }
+/* ministério reconhecido pelo nome OU pelo id de origem: renomear o
+   ministério no cadastro não quebra automação nem regra do domingo */
+function isGeralMinistry(id){ return id==="min-geral"||ministryNameNorm(id)==="geral"; }
+function isLouvorMinistry(id){ return id==="min-louvor"||ministryNameNorm(id).indexOf("louvor")>=0; }
+function isOrquestraMinistry(id){ return id==="min-orquestra"||ministryNameNorm(id).indexOf("orquestra")>=0; }
 function rehearsalOf(ev){ return (ev&&(ev.rehearsalTime||ev.arrivalTime))||""; }
 /* fim do ensaio: editável; sem definir, vai até o início do culto */
 function rehearsalEndOf(ev){ return (ev&&(ev.rehearsalEndTime||ev.time))||""; }
@@ -1225,7 +1246,6 @@ function groupSameEvent(evs){
   });
   return groups;
 }
-function groupSundayPairs(evs){ return groupSameEvent(evs); }
 /* Todas as linhas do card deste evento (na lista dada ou no estado todo). */
 function sameEventLinesOf(ev,list){
   if(!ev) return [];
@@ -1246,9 +1266,13 @@ function normalizeState(st){
   st.version=2;
   ["ministries","instruments","musicians","events","templates","inviteLog","cancellations","confirmations","unavailabilities","attendance","swapRequests","confirmationTokens"].forEach(function(k){
     if(!Array.isArray(st[k])) st[k]=[];
+    /* dado antigo/backup editado à mão: item nulo ou de outro tipo sai
+       em vez de derrubar o app inteiro na abertura */
+    st[k]=st[k].filter(function(it){ return it&&typeof it==="object"&&!Array.isArray(it); });
   });
   /* cadastro de nomes de culto: estado antigo (sem o campo) ganha os padrões */
   if(!Array.isArray(st.cultNames)) st.cultNames=defaultCultNames();
+  st.cultNames=st.cultNames.filter(function(it){ return it&&typeof it==="object"&&!Array.isArray(it); });
   /* ids seguros + remapeia referências (backup editado à mão não injeta atributo/HTML) */
   function remap(list,prefix){
     var used={},map={};
@@ -1274,11 +1298,26 @@ function normalizeState(st){
     m.ministryIds=(Array.isArray(m.ministryIds)?m.ministryIds:[]).map(function(id){return rid(minMap,id);}).filter(Boolean);
     m.notes=str(m.notes,400); m.scheduleNote=str(m.scheduleNote,200);
     delete m.email; delete m.phone; /* contato de músico não é cadastrado */
-    m.birthday=/^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(String(m.birthday||""))?m.birthday:"";
+    m.birthday=(function(v){
+      var mm=/^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.exec(String(v||""));
+      if(!mm) return "";
+      var maxDay=[31,29,31,30,31,30,31,31,30,31,30,31][+mm[1]-1];
+      return +mm[2]<=maxDay?String(v):"";
+    })(m.birthday);
     m.scheduleRules=normalizeScheduleRules(m);
     var av=m.availability||{};
     function fix(arr){ var out=[]; for(var i=0;i<5;i++) out.push(!!(arr&&arr[i])); return out; }
     m.availability={sat:fix(av.sat), sun:fix(av.sun)};
+    /* aviso de cadastro ignorado: só o registro; aviso em si é derivado.
+       Migração: registro de divergência já resolvida (observação apagada/
+       alterada ou disponibilidade corrigida) é descartado aqui, valendo
+       para dado antigo do aparelho, backup importado e banco. */
+    m.ignoredCadastroWarnings=(Array.isArray(m.ignoredCadastroWarnings)?m.ignoredCadastroWarnings:[])
+      .slice(0,20).map(function(x){
+        x=x||{}; return {key:str(x.key,600),text:str(x.text,500),reason:str(x.reason,300),
+                         by:str(x.by,60),at:str(x.at,40)};
+      }).filter(function(x){return x.key;});
+    cleanIgnoredCadastroWarnings(m);
   });
   function cleanAssignments(list){
     return (Array.isArray(list)?list:[]).slice(0,40).map(function(a){
@@ -1288,7 +1327,7 @@ function normalizeState(st){
     }).filter(function(a){return a.instrumentId;});
   }
   st.events.forEach(function(e){
-    e.date=/^\d{4}-\d{2}-\d{2}$/.test(String(e.date||""))?e.date:todayISO();
+    e.date=validISODate(e.date)?e.date:todayISO();
     var defT=defaultTimesFor(e.date), timeRe=/^\d{2}:\d{2}$/;
     /* null = admin apagou de propósito; vazio/ausente = horário padrão do dia */
     e.time=e.time===null?null:(timeRe.test(String(e.time||""))?e.time:(defT.time||""));
@@ -1330,7 +1369,7 @@ function normalizeState(st){
     return {id:l.id,eventId:rid(evMap,l.eventId),musicianId:rid(musMap,l.musicianId),
             email:str(l.email,160),channel:str(l.channel,60),at:str(l.at,40)}; });
   st.cancellations=st.cancellations.slice(-1000).map(function(c){ c=c||{};
-    return {id:c.id,eventId:rid(evMap,c.eventId),eventDate:/^\d{4}-\d{2}-\d{2}$/.test(String(c.eventDate||""))?c.eventDate:"",
+    return {id:c.id,eventId:rid(evMap,c.eventId),eventDate:isoOrEmpty(c.eventDate),
       eventTitle:str(c.eventTitle,160),ministryId:rid(minMap,c.ministryId),instrumentId:rid(instMap,c.instrumentId),
       musicianId:rid(musMap,c.musicianId),musicianName:str(c.musicianName,120),
       substituteId:rid(musMap,c.substituteId),substituteName:str(c.substituteName,120),
@@ -1339,7 +1378,7 @@ function normalizeState(st){
   st.confirmations.forEach(function(c){ c=c||{};
     var rec={id:c.id,eventId:rid(evMap,c.eventId),musicianId:rid(musMap,c.musicianId),
       status:c.status==="nao-posso"?"nao-posso":"confirmado",note:str(c.note,300),at:str(c.at,40),
-      eventDate:/^\d{4}-\d{2}-\d{2}$/.test(String(c.eventDate||""))?c.eventDate:"",
+      eventDate:isoOrEmpty(c.eventDate),
       ministryId:rid(minMap,c.ministryId),instrumentId:rid(instMap,c.instrumentId)};
     if(!rec.eventId||!rec.musicianId) return;
     var k=rec.eventId+"|"+rec.musicianId;
@@ -1348,23 +1387,24 @@ function normalizeState(st){
   st.confirmations=Object.keys(confMap).map(function(k){return confMap[k];});
   st.unavailabilities=st.unavailabilities.slice(-500).map(function(u){ u=u||{};
     return {id:u.id,musicianId:rid(musMap,u.musicianId),
-      from:/^\d{4}-\d{2}-\d{2}$/.test(String(u.from||""))?u.from:"",
-      to:/^\d{4}-\d{2}-\d{2}$/.test(String(u.to||""))?u.to:"",
+      from:isoOrEmpty(u.from),
+      to:isoOrEmpty(u.to),
       reason:str(u.reason,300),by:str(u.by,160),at:str(u.at,40)}; })
-    .filter(function(u){return u.musicianId&&u.from&&u.to;});
+    .filter(function(u){return u.musicianId&&u.from&&u.to;})
+    .map(function(u){ if(u.from>u.to){ var tmp=u.from; u.from=u.to; u.to=tmp; } return u; });
   st.attendance=st.attendance.slice(-2000).map(function(a){ a=a||{};
     return {id:a.id,eventId:rid(evMap,a.eventId),musicianId:rid(musMap,a.musicianId),
       instrumentId:rid(instMap,a.instrumentId),
       status:["presente","atrasado","faltou"].indexOf(a.status)>=0?a.status:"presente",
       note:str(a.note,300),by:str(a.by,160),at:str(a.at,40),
-      eventDate:/^\d{4}-\d{2}-\d{2}$/.test(String(a.eventDate||""))?a.eventDate:""}; })
+      eventDate:isoOrEmpty(a.eventDate)}; })
     .filter(function(a){return a.eventId&&a.musicianId;});
   st.swapRequests=st.swapRequests.slice(-500).map(function(r){ r=r||{};
     return {id:r.id,eventId:rid(evMap,r.eventId),musicianId:rid(musMap,r.musicianId),
       substituteId:rid(musMap,r.substituteId),instrumentId:rid(instMap,r.instrumentId),
       status:["pendente","aprovada","recusada"].indexOf(r.status)>=0?r.status:"pendente",
       note:str(r.note,400),at:str(r.at,40),decidedAt:str(r.decidedAt,40),decidedBy:str(r.decidedBy,160),
-      eventDate:/^\d{4}-\d{2}-\d{2}$/.test(String(r.eventDate||""))?r.eventDate:""}; })
+      eventDate:isoOrEmpty(r.eventDate)}; })
     .filter(function(r){return r.eventId&&r.musicianId;});
   st.confirmationTokens=st.confirmationTokens.slice(-1000).map(function(t){ t=t||{};
     return {id:t.id,eventId:rid(evMap,t.eventId),musicianId:rid(musMap,t.musicianId),
@@ -1403,8 +1443,11 @@ function normalizeScheduleRules(m){
   var match=String(m.scheduleNote||"").match(/(\d{1,2}:\d{2})/);
   if(!match) return [];
   var after=match[1].length===4?"0"+match[1]:match[1];
-  /* Gabriel Fialho: a restrição é só no sábado; domingo é normal. */
-  if(norm(m.name)==="gabriel fialho") return [{days:[6],after:after}];
+  /* dia citado na observação vale só para ele ("Sábado após 18:00");
+     sem dia citado, a restrição vale para todos os dias */
+  var note=norm(m.scheduleNote);
+  if(/\bsabado\b/.test(note)&&!/\bdomingo\b/.test(note)) return [{days:[6],after:after}];
+  if(/\bdomingo\b/.test(note)&&!/\bsabado\b/.test(note)) return [{days:[0],after:after}];
   return [{days:[0,1,2,3,4,5,6],after:after}];
 }
 function scheduleLabel(m){
@@ -1423,10 +1466,95 @@ function restrictionFor(m, iso){
   for(var i=0;i<rules.length;i++) if(rules[i].days.indexOf(dow)>=0) return rules[i];
   return null;
 }
-function heltonWarning(m){
-  return m && m.name==="Helton"
-    ? "Conferir cadastro: a observação diz “2 últimos sábados do mês”, mas a disponibilidade marcada é 3º, 4º e 5º sábado."
-    : "";
+/* Aviso de cadastro é DERIVADO dos dados atuais (observação ×
+   disponibilidade) — nunca fixo por nome nem gravado. Apagar/alterar a
+   observação ou corrigir a disponibilidade faz o aviso sumir sozinho,
+   inclusive com dados antigos vindos do aparelho ou do banco (era o bug
+   do Helton: o aviso era fixo pelo nome e não recalculava).
+   Só o "ignorar este aviso" é gravado (ignoredCadastroWarnings), amarrado
+   à chave da divergência exata: se observação/disponibilidade mudar e
+   continuar divergindo de outro jeito, o aviso volta. Registro de aviso
+   já resolvido é limpo na migração (normalizeState). */
+function cadastroCountWord(w){
+  var map={um:1,uma:1,dois:2,duas:2,tres:3,quatro:4,cinco:5};
+  return map[w]||(+w||0);
+}
+function rawCadastroWarnings(m){
+  if(!m) return [];
+  var notes=String(m.notes||"").trim();
+  if(!notes) return [];
+  var n=norm(notes), out=[];
+  [["sat","sabados","sabado"],["sun","domingos","domingo"]].forEach(function(cfg){
+    var kind=cfg[0], plural=cfg[1], singular=cfg[2];
+    var match=n.match(new RegExp("(\\d|um|uma|dois|duas|tres|quatro|cinco)\\s+(ultimos|ultimas|primeiros|primeiras)\\s+"+plural+"\\b"));
+    var count=0, position="";
+    if(match){ count=cadastroCountWord(match[1]); position=match[2].indexOf("ultim")===0?"ultimos":"primeiros"; }
+    else if(new RegExp("\\bultimo\\s+"+singular+"\\b").test(n)){ count=1; position="ultimos"; }
+    else if(new RegExp("\\bprimeiro\\s+"+singular+"\\b").test(n)){ count=1; position="primeiros"; }
+    if(!count||count>5) return;
+    var actual=[0,1,2,3,4].map(function(i){ return !!(((m.availability||{})[kind]||[])[i]); });
+    var expected=[0,1,2,3,4].map(function(i){ return position==="ultimos" ? i>=5-count : i<count; });
+    if(actual.join("")===expected.join("")) return;
+    function label(arr){
+      var list=availList(arr);
+      var noun=singular==="sabado"?"sábado":"domingo";
+      if(!list.length) return "nenhum "+noun;
+      var joined=list.length>1
+        ? list.slice(0,-1).join(", ")+" e "+list[list.length-1] : list[0];
+      return joined+" "+noun;
+    }
+    out.push({
+      key:["obs-disponibilidade",kind,position,count,
+           actual.map(function(v){return v?"1":"0";}).join(""),n].join("|"),
+      text:"Conferir cadastro: a observação diz “"+notes+"”, mas a disponibilidade marcada é "+
+           label(actual)+" (pela observação seria "+label(expected)+")."
+    });
+  });
+  return out;
+}
+function ignoredCadastroMap(m){
+  var map={}; ((m&&m.ignoredCadastroWarnings)||[]).forEach(function(x){ if(x&&x.key) map[x.key]=x; });
+  return map;
+}
+function cadastroWarnings(m){
+  var ignored=ignoredCadastroMap(m);
+  return rawCadastroWarnings(m).filter(function(w){ return !ignored[w.key]; });
+}
+function ignoredCadastroWarnings(m){
+  var ignored=ignoredCadastroMap(m);
+  return rawCadastroWarnings(m).filter(function(w){ return !!ignored[w.key]; })
+    .map(function(w){ return {warning:w, record:ignored[w.key]}; });
+}
+/* Migração/limpeza: registro de aviso que não corresponde mais aos dados
+   atuais (observação apagada/alterada ou disponibilidade corrigida) sai. */
+function cleanIgnoredCadastroWarnings(m){
+  if(!m) return [];
+  var valid={}; rawCadastroWarnings(m).forEach(function(w){ valid[w.key]=true; });
+  m.ignoredCadastroWarnings=(Array.isArray(m.ignoredCadastroWarnings)?m.ignoredCadastroWarnings:[])
+    .filter(function(x){ return x&&valid[x.key]; });
+  return m.ignoredCadastroWarnings;
+}
+function cadastroWarningsHTML(m, compact){
+  var html=cadastroWarnings(m).map(function(w){
+    var btn='<button type="button" class="btn small ghost" data-action="ignore-cadastro-warning" data-id="'+
+      esc(m.id)+'" data-key="'+esc(w.key)+'">Ignorar este aviso</button>';
+    return compact
+      ? '<br><span style="color:var(--gold);font-weight:800">⚠️ '+esc(w.text)+'</span> '+btn
+      : '<div class="alert-box aviso" style="margin:0 0 14px">⚠️ '+esc(w.text)+
+        '<div class="alert-actions">'+btn+'</div></div>';
+  }).join("");
+  if(compact) return html;
+  html+=ignoredCadastroWarnings(m).map(function(item){
+    var r=item.record||{}, meta=[];
+    if(r.reason) meta.push("Motivo: "+r.reason);
+    if(r.at) meta.push("registrado em "+new Date(r.at).toLocaleString("pt-BR"));
+    return '<div class="alert-box ignorado" style="margin:0 0 14px">✓ Aviso de cadastro ignorado: '+
+      esc(item.warning.text)+
+      (meta.length?'<br><span class="small">'+esc(meta.join(" · "))+'</span>':"")+
+      '<div class="alert-actions"><button type="button" class="btn small ghost" data-action="undo-ignore-cadastro-warning" data-id="'+
+      esc(m.id)+'" data-key="'+esc(item.warning.key)+'">Desfazer (voltar a avisar)</button></div></div>';
+  }).join("");
+  return html;
 }
 /* Problemas de UMA escolha (músico em um instrumento, num evento).
    ctx: {date, time, ministryId}. Não bloqueia salvar — só avisa, como na planilha. */
@@ -1482,6 +1610,12 @@ function assignmentIssues(ctx, instrumentId, musicianId){
     if(ctx.time && ctx.time < restriction.after)
       issues.push({level:"erro",code:"horario",short:"só após "+restriction.after+" ("+dayName+")",
         text:mus.name+" só está disponível após "+restriction.after+" no "+dayName+", mas o evento está marcado para as "+ctx.time+"."});
+    else if(ctx.time && rehearsalOf(ctx) && rehearsalOf(ctx) < restriction.after)
+      /* culto ok, mas ele chega depois do início do ensaio: aviso, não erro
+         (a automação continua podendo escalar, o admin confere) */
+      issues.push({level:"aviso",code:"horario-ensaio",short:"só após "+restriction.after+"; ensaio às "+rehearsalOf(ctx),
+        text:mus.name+" só está disponível após "+restriction.after+" no "+dayName+
+             ", mas o ensaio começa às "+rehearsalOf(ctx)+" — ele chegaria depois do início do ensaio."});
     else if(!ctx.time)
       issues.push({level:"aviso",code:"horario",short:"só após "+restriction.after+" ("+dayName+")",
         text:mus.name+" só está disponível após "+restriction.after+" no "+dayName+" — confira o horário do evento."});
@@ -1569,7 +1703,6 @@ function alertPillHTML(ev){
   return '<span class="alert-pill ok">✅ Regular</span>';
 }
 function profileHTML(m){
-  var warn=heltonWarning(m);
   return '<section class="card profile-card" aria-label="Perfil do músico">'+
     '<div class="profile-head"><span class="avatar">'+esc(initials(m.name).toUpperCase())+'</span>'+
     '<div style="flex:1;min-width:160px"><div style="font-family:Archivo,sans-serif;font-weight:800;font-size:1.1rem">'+musicianNameHTML(m,{badge:false})+'</div>'+
@@ -1586,7 +1719,7 @@ function profileHTML(m){
         esc([m.notes,scheduleLabel(m)].filter(Boolean).join(" · ")||"—")+'</div></div>'+
       (m.birthday?'<div class="profile-item"><div class="k">Aniversário</div><div class="v">🎂 '+esc(birthdayLabel(m))+'</div></div>':"")+
     '</div>'+
-    (warn&&ui.adminUnlocked?'<div class="alert-box aviso">⚠️ '+esc(warn)+'</div>':"")+
+    (ui.adminUnlocked?cadastroWarningsHTML(m):"")+
   '</section>';
 }
 
@@ -1787,80 +1920,6 @@ function musicianFilterHTML(count,total){
     (active?' <button type="button" class="btn small ghost" data-action="mus-filter-clear" style="min-height:36px;padding:4px 10px">Limpar filtros</button>':"")+
     '</div>';
 }
-/* ---------------- confirmação de presença (sem login) ---------------- */
-function confirmationOf(eventId,musicianId){
-  return (state.confirmations||[]).filter(function(c){return c.eventId===eventId&&c.musicianId===musicianId;})[0]||null;
-}
-function confirmationHTML(ev,musicianId){
-  /* v2.5: músico só visualiza — sem Confirmar presença / Não posso /
-     Pedir troca. O histórico antigo continua no admin (Métricas). */
-  return "";
-}
-function sha256Hex(text){
-  if(window.crypto&&crypto.subtle&&window.TextEncoder){
-    return crypto.subtle.digest("SHA-256",new TextEncoder().encode(text)).then(function(buf){
-      return Array.prototype.map.call(new Uint8Array(buf),function(b){return b.toString(16).padStart(2,"0");}).join("");
-    });
-  }
-  return Promise.resolve(weakHash(text));
-}
-function generateConfirmationToken(ev,musicianId){
-  if(!ui.adminUnlocked) return Promise.reject(new Error("admin"));
-  var raw=generatePassword()+generatePassword();
-  var code=raw.slice(0,4)+"-"+raw.slice(4,8)+"-"+raw.slice(8,12);
-  return sha256Hex(code.replace(/-/g,"").toUpperCase()).then(function(hash){
-    state.confirmationTokens=(state.confirmationTokens||[]).filter(function(t){
-      return !(t.eventId===ev.id&&t.musicianId===musicianId);
-    });
-    state.confirmationTokens.push({id:uid("tok"),eventId:ev.id,musicianId:musicianId,tokenHash:hash,
-      createdAt:new Date().toISOString(),expiresAt:addDaysISO(ev.date,2)+"T23:59:59.000Z"});
-    saveState();
-    return code;
-  });
-}
-function applyConfirmationLocal(ev,musicianId,status,note){
-  var a=myAssignments(ev,musicianId)[0]||{};
-  var rec={id:uid("cfm"),eventId:ev.id,musicianId:musicianId,status:status,note:note||"",
-    at:new Date().toISOString(),eventDate:ev.date,ministryId:ev.ministryId||"",instrumentId:a.instrumentId||""};
-  state.confirmations=(state.confirmations||[]).filter(function(c){return !(c.eventId===ev.id&&c.musicianId===musicianId);});
-  state.confirmations.push(rec);
-  saveState(false);
-  return rec;
-}
-function saveConfirmation(ev,musicianId,status,note,code){
-  /* Com banco: só com o código pessoal gerado pelo admin (RPC valida no servidor).
-     Sem banco (modo local, mesmo aparelho): registro local para o admin ver. */
-  if(sb&&!ui.adminUnlocked){
-    var clean=String(code||"").replace(/[^a-zA-Z0-9]/g,"").toUpperCase();
-    if(clean.length<8) return Promise.reject(new Error("Informe o código de confirmação que o admin te mandou."));
-    return sbFetch("/rest/v1/rpc/confirm_presence",{method:"POST",
-      body:JSON.stringify({p_token:clean,p_status:status,p_note:note||""})})
-      .then(function(){ applyConfirmationLocal(ev,musicianId,status,note); });
-  }
-  applyConfirmationLocal(ev,musicianId,status,note);
-  return Promise.resolve();
-}
-function requestSwap(ev,musicianId,substituteId,note,code){
-  var a=myAssignments(ev,musicianId)[0]||{};
-  function local(){
-    state.swapRequests=(state.swapRequests||[]).filter(function(r){
-      return !(r.eventId===ev.id&&r.musicianId===musicianId&&r.status==="pendente");
-    });
-    state.swapRequests.push({id:uid("trc"),eventId:ev.id,musicianId:musicianId,
-      substituteId:substituteId||"",instrumentId:a.instrumentId||"",status:"pendente",
-      note:note||"",at:new Date().toISOString(),decidedAt:"",decidedBy:"",eventDate:ev.date});
-    saveState(false);
-  }
-  if(sb&&!ui.adminUnlocked){
-    var clean=String(code||"").replace(/[^a-zA-Z0-9]/g,"").toUpperCase();
-    if(clean.length<8) return Promise.reject(new Error("Informe o código de confirmação que o admin te mandou."));
-    return sbFetch("/rest/v1/rpc/request_swap",{method:"POST",
-      body:JSON.stringify({p_token:clean,p_substitute_id:substituteId||null,p_note:note||""})})
-      .then(function(){ local(); });
-  }
-  local();
-  return Promise.resolve();
-}
 /* ---------------- aniversário (só dia/mês, sem ano) ---------------- */
 function birthdayLabel(m){
   if(!m||!m.birthday) return "";
@@ -1902,7 +1961,6 @@ function isSuperAdmin(){
   return !!(sess&&sess.role==="super_admin");
 }
 function isSbSuperAdmin(){ return !!(sb&&sbToken&&sbProfileState==="super_admin"); }
-function isMusicianSession(){ return !!(sb&&sbToken&&(sbProfileState==="musician"||sbProfileState==="pendente")); }
 function navItems(){
   /* músico não tem login: só visualiza escolhendo o nome. Login é só do admin. */
   var items=[
@@ -2219,12 +2277,36 @@ function viewAll(){
 }
 
 /* ---------------- modal ---------------- */
+var modalReturnFocus=null;
 function openModal(html){
+  if(!$("#modalRoot").innerHTML) modalReturnFocus=document.activeElement;
   $("#modalRoot").innerHTML='<div class="modal-back" data-action="modal-back"><div class="modal" role="dialog" aria-modal="true">'+html+'</div></div>';
-  var f=$("#modalRoot input, #modalRoot button.btn");
+  /* foco inicial: campo de texto; sem campo, o botão de cancelar/voltar
+     (nunca o botão perigoso de confirmar exclusão) */
+  var f=$("#modalRoot input:not([type=hidden]), #modalRoot textarea, #modalRoot select")||
+        $("#modalRoot button.btn.ghost")||$("#modalRoot button.btn");
   if(f) setTimeout(function(){ try{f.focus();}catch(e){} },60);
 }
-function closeModal(){ $("#modalRoot").innerHTML=""; }
+function closeModal(){
+  $("#modalRoot").innerHTML="";
+  if(modalReturnFocus&&modalReturnFocus.focus){
+    try{ modalReturnFocus.focus(); }catch(e){}
+  }
+  modalReturnFocus=null;
+}
+document.addEventListener("keydown",function(ev){
+  var root=$("#modalRoot");
+  if(!root||!root.innerHTML) return;
+  if(ev.key==="Escape"){ ev.preventDefault(); closeModal(); return; }
+  if(ev.key!=="Tab") return;
+  var focusables=Array.prototype.slice.call(
+    root.querySelectorAll("button,input,select,textarea,a[href],[tabindex]"))
+    .filter(function(el){ return !el.disabled&&el.offsetParent!==null; });
+  if(!focusables.length) return;
+  var first=focusables[0], last=focusables[focusables.length-1];
+  if(ev.shiftKey&&document.activeElement===first){ ev.preventDefault(); last.focus(); }
+  else if(!ev.shiftKey&&document.activeElement===last){ ev.preventDefault(); first.focus(); }
+});
 function askModal(title, body, confirmLabel, onConfirm){
   openModal('<h2>'+esc(title)+'</h2><p class="muted" style="line-height:1.55">'+esc(body)+'</p>'+
     '<div class="card-actions" style="margin-top:18px">'+
@@ -2323,11 +2405,13 @@ function adminSetupUsername(admins){
 function currentAdminSession(){
   var sess=loadJSON(LS_ADMIN_SESSION);
   if(!sess||!sess.adminId) return null;
-  if(!sess.expiresAt||sess.expiresAt<Date.now()){
+  var acc=loadAdmins().filter(function(a){return a.id===sess.adminId;})[0];
+  if(!acc||!sess.expiresAt||sess.expiresAt<Date.now()){
     try{ localStorage.removeItem(LS_ADMIN_SESSION); }catch(e){}
     if(ui.adminUnlocked&&!isAdminSession()) ui.adminUnlocked=false;
     return null;
   }
+  sess.username=acc.username; sess.role=acc.role; /* papel vem do cadastro, não da sessão gravada */
   return sess;
 }
 function startAdminSession(acc){
@@ -2803,12 +2887,11 @@ function adminMusicians(){
   if(!list.length) return html+'<div class="card empty" style="margin-top:16px">Nenhum músico encontrado.</div>';
   function metaOf(m){
     var n=eventsOfMusician(m.id).length;
-    var warn=heltonWarning(m);
     return esc(musicianSkillsLabel(m))+' · '+esc(musicianMinistriesLabel(m))+'<br>'+
       esc(availSummary(m.availability.sat,"Sáb"))+' · '+esc(availSummary(m.availability.sun,"Dom"))+
       (scheduleLabel(m)?' · '+esc(scheduleLabel(m)):"")+' · '+n+(n===1?" escala":" escalas")+
       (m.birthday?' · 🎂 '+esc(birthdayLabel(m)):"")+
-      (warn?'<br><span style="color:var(--gold);font-weight:800">⚠️ '+esc(warn)+'</span>':"");
+      cadastroWarningsHTML(m,true);
   }
   function editBtns(m){
     return '<button class="icon-btn" aria-label="Editar músico" data-tip="Editar cadastro" data-action="musician-edit" data-id="'+esc(m.id)+'">'+ICONS.edit+'</button>'+
@@ -2829,7 +2912,7 @@ function adminMusicians(){
 function blankMusician(){
   return {id:uid("mus"),name:"",category:"Membro Local",skills:[],ministryIds:[],
     availability:{sat:[false,false,false,false,false],sun:[false,false,false,false,false]},
-    notes:"",scheduleNote:"",birthday:"",scheduleRules:[]};
+    notes:"",scheduleNote:"",birthday:"",scheduleRules:[],ignoredCadastroWarnings:[]};
 }
 function viewMusicianEdit(){
   var m=ui.draftMusician;
@@ -2850,7 +2933,6 @@ function viewMusicianEdit(){
       out+='<label class="check-item"><input type="checkbox" data-avail-'+kind+'="'+i+'"'+(m.availability[kind][i]?" checked":"")+'>'+(i+1)+'º '+label+'</label>';
     return out;
   }
-  var warn=heltonWarning(m);
   function afterFor(days){
     var rules=normalizeScheduleRules(m);
     for(var i=0;i<rules.length;i++){
@@ -2863,7 +2945,7 @@ function viewMusicianEdit(){
   return '<section class="greet"><h1>'+(ui.draftIsNew?"Novo músico":"Editar músico")+'</h1>'+
     '</section>'+
     '<form id="musicianForm" class="card panel" style="margin-top:18px">'+
-      (warn?'<div class="alert-box aviso" style="margin:0 0 14px">⚠️ '+esc(warn)+'</div>':"")+
+      cadastroWarningsHTML(m)+
       '<div class="grid2">'+
         '<div class="field"><label for="musName">Nome</label><input id="musName" required placeholder="Nome do músico" value="'+esc(m.name)+'"></div>'+
         '<div class="field"><label for="musCategory">Categoria</label><select id="musCategory">'+catOpts+'</select></div>'+
@@ -3018,7 +3100,8 @@ function adminAccess(){
    do mês + horário especial, com rodízio pelo histórico. Tudo nasce como
    rascunho: músico não vê e envio não libera até o admin aprovar. */
 function ministryByPart(part){
-  return state.ministries.filter(function(m){return norm(m.name).indexOf(part)>=0;})[0]||null;
+  return state.ministries.filter(function(m){return norm(m.name).indexOf(part)>=0;})[0]
+      || state.ministries.filter(function(m){return m.id==="min-"+part;})[0] || null;
 }
 function instrumentBySkill(skill, prefer){
   var list=sortedInstruments().filter(function(i){return inferSkill(i)===skill;});
@@ -3490,7 +3573,7 @@ function computeMetrics(){
   });
   var byId={};
   eligible.forEach(function(m){
-    byId[m.id]={m:m,dates:{},slots:0,pastSlots:0,lastPast:"",next:"",cancels:0,cancelsPast:0,confirmed:0,declined:0};
+    byId[m.id]={m:m,dates:{},pastDates:{},cancelPastDates:{},slots:0,pastSlots:0,lastPast:"",next:"",cancels:0,cancelsPast:0,confirmed:0,declined:0};
   });
   evs.forEach(function(ev){
     ev.assignments.forEach(function(a){
@@ -3499,7 +3582,7 @@ function computeMetrics(){
       if(skills.length&&skills.indexOf(inferSkill(inst))<0) return;
       var r=byId[a.musicianId];
       r.dates[ev.date]=true; r.slots++;
-      if(ev.date<today){ r.pastSlots++; if(ev.date>r.lastPast) r.lastPast=ev.date; }
+      if(ev.date<today){ r.pastSlots++; r.pastDates[ev.date]=true; if(ev.date>r.lastPast) r.lastPast=ev.date; }
       else if(!r.next||ev.date<r.next) r.next=ev.date;
     });
   });
@@ -3509,7 +3592,7 @@ function computeMetrics(){
     if(mins.length&&mins.indexOf(c.ministryId)<0) return;
     if(skills.length){ var inst=instrumentById(c.instrumentId); if(skills.indexOf(inferSkill(inst))<0) return; }
     byId[c.musicianId].cancels++;
-    if(c.eventDate<today) byId[c.musicianId].cancelsPast++;
+    if(c.eventDate<today){ byId[c.musicianId].cancelsPast++; byId[c.musicianId].cancelPastDates[c.eventDate]=true; }
   });
   (state.confirmations||[]).forEach(function(c){
     if(!byId[c.musicianId]) return;
@@ -3520,12 +3603,30 @@ function computeMetrics(){
   var rows=Object.keys(byId).map(function(id){
     var r=byId[id];
     r.cultos=Object.keys(r.dates).length;
-    var att=(state.attendance||[]).filter(function(a){return a.musicianId===r.m.id;});
+    /* presença só do período/filtro escolhido (antes misturava o
+       histórico inteiro) e por CULTO, não por linha: faltar no domingo
+       Louvor+Orquestra é uma falta, não meia presença */
+    var att=(state.attendance||[]).filter(function(a){
+      if(a.musicianId!==r.m.id) return false;
+      var evA=findEvent(a.eventId), d=a.eventDate||(evA?evA.date:"");
+      if(!d||d<range.from||d>range.to) return false;
+      if(mins.length&&evA&&mins.indexOf(evA.ministryId)<0) return false;
+      if(skills.length){ var instA=instrumentById(a.instrumentId);
+        if(skills.indexOf(inferSkill(instA))<0) return false; }
+      return true;
+    });
     r.late=att.filter(function(a){return a.status==="atrasado";}).length;
     r.absent=att.filter(function(a){return a.status==="faltou";}).length;
-    var presentSlots=Math.max(0,r.pastSlots-r.absent);
-    var denom=presentSlots+r.absent+r.cancelsPast;
-    r.presence=denom?Math.round(100*presentSlots/denom):null;
+    var absentDates={};
+    att.forEach(function(a){
+      if(a.status!=="faltou") return;
+      var evA=findEvent(a.eventId), d=a.eventDate||(evA?evA.date:"");
+      if(d&&d<today) absentDates[d]=true;
+    });
+    var pastCultos=Object.keys(r.pastDates).length;
+    var presentCultos=Math.max(0,pastCultos-Object.keys(absentDates).length);
+    var denom=pastCultos+Object.keys(r.cancelPastDates).length;
+    r.presence=denom?Math.round(100*presentCultos/denom):null;
     return r;
   });
   rows.sort(function(a,b){
@@ -4226,7 +4327,7 @@ function readTemplateDraftFromForm(){
 }
 /* ---------------- Supabase: SQL de criação ---------------- */
 var SUPABASE_SQL = [
-"-- Escala de Músicos v2.7.4 — cole no SQL Editor do Supabase e clique em Run.",
+"-- Escala de Músicos v2.7.5 — cole no SQL Editor do Supabase e clique em Run.",
 "-- Músico NÃO tem login/senha: só visualiza escala APROVADA (leitura pública).",
 "-- Login é só dos admins (papel admin ou super_admin). Pode haver vários admins;",
 "-- super admin cadastra/rebaixa admins e não pode ser excluído por admin comum.",
@@ -4252,6 +4353,7 @@ var SUPABASE_SQL = [
 "  availability jsonb not null default '{\"sat\":[false,false,false,false,false],\"sun\":[false,false,false,false,false]}'::jsonb,",
 "  notes text default '', schedule_note text default '',",
 "  schedule_rules jsonb not null default '[]'::jsonb,",
+"  ignored_cadastro_warnings jsonb not null default '[]'::jsonb,",
 "  birthday text default '' check (birthday = '' or birthday ~ '^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')",
 ");",
 "create table if not exists public.events (",
@@ -4272,6 +4374,7 @@ var SUPABASE_SQL = [
 "alter table public.musicians add column if not exists notes text default '';",
 "alter table public.musicians add column if not exists schedule_note text default '';",
 "alter table public.musicians add column if not exists schedule_rules jsonb not null default '[]'::jsonb;",
+"alter table public.musicians add column if not exists ignored_cadastro_warnings jsonb not null default '[]'::jsonb;",
 "alter table public.musicians add column if not exists birthday text default '';",
 "alter table public.events add column if not exists ignored_alerts jsonb not null default '[]'::jsonb;",
 "alter table public.events add column if not exists status text not null default 'aprovada';",
@@ -4409,50 +4512,11 @@ var SUPABASE_SQL = [
 "create trigger protect_last_super_admin before update or delete on public.profiles",
 "  for each row execute function public.protect_last_super_admin();",
 "",
-"-- Confirmação/troca sem login, só com código pessoal gerado pelo admin.",
-"create or replace function public.confirm_presence(p_token text, p_status text, p_note text default '')",
-"returns jsonb language plpgsql security definer set search_path = public as $$",
-"declare tok public.confirmation_tokens%rowtype; ev public.events%rowtype; inst text;",
-"begin",
-"  if p_status not in ('confirmado','nao-posso') then raise exception 'status inválido'; end if;",
-"  select * into tok from public.confirmation_tokens",
-"    where token_hash = encode(digest(upper(regexp_replace(coalesce(p_token,''),'[^a-zA-Z0-9]','','g')),'sha256'),'hex')",
-"      and (expires_at is null or expires_at > now())",
-"    limit 1;",
-"  if not found then raise exception 'código inválido ou vencido'; end if;",
-"  select * into ev from public.events where id = tok.event_id and coalesce(status,'aprovada') = 'aprovada';",
-"  if not found then raise exception 'escala não encontrada'; end if;",
-"  select a->>'instrumentId' into inst from jsonb_array_elements(ev.assignments) a",
-"    where a->>'musicianId' = tok.musician_id limit 1;",
-"  if inst is null then raise exception 'músico não está nesta escala'; end if;",
-"  insert into public.confirmations (id,event_id,musician_id,status,note,event_date,ministry_id,instrument_id)",
-"  values ('cfm-' || replace(gen_random_uuid()::text,'-',''), tok.event_id, tok.musician_id,",
-"          p_status, left(coalesce(p_note,''),300), ev.date, ev.ministry_id, inst);",
-"  return jsonb_build_object('ok',true,'event_id',tok.event_id,'musician_id',tok.musician_id);",
-"end; $$;",
-"create or replace function public.request_swap(p_token text, p_substitute_id text default null, p_note text default '')",
-"returns jsonb language plpgsql security definer set search_path = public as $$",
-"declare tok public.confirmation_tokens%rowtype; ev public.events%rowtype; inst text;",
-"begin",
-"  select * into tok from public.confirmation_tokens",
-"    where token_hash = encode(digest(upper(regexp_replace(coalesce(p_token,''),'[^a-zA-Z0-9]','','g')),'sha256'),'hex')",
-"      and (expires_at is null or expires_at > now())",
-"    limit 1;",
-"  if not found then raise exception 'código inválido ou vencido'; end if;",
-"  select * into ev from public.events where id = tok.event_id and coalesce(status,'aprovada') = 'aprovada';",
-"  if not found then raise exception 'escala não encontrada'; end if;",
-"  select a->>'instrumentId' into inst from jsonb_array_elements(ev.assignments) a",
-"    where a->>'musicianId' = tok.musician_id limit 1;",
-"  if inst is null then raise exception 'músico não está nesta escala'; end if;",
-"  if p_substitute_id is not null and not exists (select 1 from public.musicians where id = p_substitute_id) then",
-"    raise exception 'substituto inválido';",
-"  end if;",
-"  delete from public.swap_requests where event_id = tok.event_id and musician_id = tok.musician_id and status = 'pendente';",
-"  insert into public.swap_requests (id,event_id,musician_id,substitute_id,instrument_id,status,note,event_date)",
-"  values ('trc-' || replace(gen_random_uuid()::text,'-',''), tok.event_id, tok.musician_id,",
-"          p_substitute_id, inst, 'pendente', left(coalesce(p_note,''),400), ev.date);",
-"  return jsonb_build_object('ok',true,'event_id',tok.event_id,'musician_id',tok.musician_id);",
-"end; $$;",
+"-- Músico só visualiza (desde a v2.5): as RPCs antigas de confirmação/",
+"-- troca com código são removidas do banco. O histórico já registrado",
+"-- nas tabelas confirmations/swap_requests continua, só para o admin.",
+"drop function if exists public.confirm_presence(text,text,text);",
+"drop function if exists public.request_swap(text,text,text);",
 "",
 "alter table public.ministries enable row level security;",
 "alter table public.instruments enable row level security;",
@@ -4500,7 +4564,7 @@ var SUPABASE_SQL = [
 "drop policy if exists \"admin apaga perfis\" on public.profiles;",
 "drop policy if exists \"super apaga perfis\" on public.profiles;",
 "create policy \"super apaga perfis\" on public.profiles for delete to authenticated using (public.is_super_admin());",
-"-- Confirmações/trocas: sem insert direto; só via RPC com código. Ler/decidir: admin.",
+"-- Confirmações/trocas (histórico): ler/decidir só admin.",
 "drop policy if exists \"confirmacoes registro\" on public.confirmations;",
 "drop policy if exists \"confirmacoes admin\" on public.confirmations;",
 "create policy \"confirmacoes admin\" on public.confirmations for all to authenticated",
@@ -4521,11 +4585,6 @@ var SUPABASE_SQL = [
 "grant select, update, delete on public.profiles to authenticated;",
 "-- Ninguém insere perfil pela API (só o gatilho do Auth, no servidor):",
 "revoke insert on public.profiles from anon, authenticated;",
-"revoke all on function public.confirm_presence(text,text,text) from public;",
-"revoke all on function public.request_swap(text,text,text) from public;",
-"-- v2.5: músico só visualiza — ninguém confirma presença nem pede troca pelo app.",
-"revoke all on function public.confirm_presence(text,text,text) from anon, authenticated;",
-"revoke all on function public.request_swap(text,text,text) from anon, authenticated;",
 "",
 "-- PASSOS FINAIS (uma vez, nesta ordem):",
 "-- 1) Authentication > Users > Add user: crie o SEU usuário (e-mail + senha forte).",
@@ -4603,16 +4662,47 @@ function sbHeaders(extra){
   if(extra) for(var k in extra) h[k]=extra[k];
   return h;
 }
+var sbPullInFlight=null, sbPushChain=Promise.resolve();
 function sbFetch(path, opts){
   opts=opts||{};
-  opts.headers=sbHeaders(opts.headers);
-  return fetch(sb.url.replace(/\/+$/,"")+path, opts).then(function(r){
+  var headers=sbHeaders(opts.headers);
+  var attempt={method:opts.method,headers:headers,body:opts.body};
+  return fetch(sb.url.replace(/\/+$/,"")+path, attempt).then(function(r){
     if(!r.ok) return r.text().then(function(t){ throw new Error("HTTP "+r.status+" "+t.slice(0,180)); });
     if(r.status===204) return null;
     return r.text().then(function(t){ return t?JSON.parse(t):null; });
+  }).catch(function(err){
+    /* token vencido/revogado no meio da sessão: renova uma vez e repete,
+       em vez de falhar o salvamento até recarregar a página */
+    if(sbToken&&sbToken.refresh&&/^HTTP 401\b/.test(String(err&&err.message||""))&&!opts._retried){
+      opts._retried=true;
+      return sbRefreshIfNeeded(true).then(function(){
+        if(!sbToken) throw err;
+        return sbFetch(path,opts);
+      });
+    }
+    throw err;
   });
 }
+/* Baixar nunca atropela um salvamento pendente/em andamento (senão o
+   pull sobrescreve a edição local e o push seguinte publica o velho).
+   Pulls simultâneos viram um só. */
 function sbPull(){
+  if(!sb) return Promise.resolve(false);
+  if(sbPullInFlight) return sbPullInFlight;
+  var start=function(){ return sbPullInner(); };
+  var wait;
+  if(typeof pushTimer!=="undefined"&&pushTimer){
+    clearTimeout(pushTimer); pushTimer=null;
+    wait=sbPush().then(start,start);
+  } else {
+    wait=sbPushChain.then(start,start);
+  }
+  sbPullInFlight=wait.then(function(v){ sbPullInFlight=null; return v; },
+                           function(e){ sbPullInFlight=null; throw e; });
+  return sbPullInFlight;
+}
+function sbPullInner(){
   if(!sb) return Promise.resolve(false);
   sbStatus="conectando"; renderStatus();
   var admin=isAdminSession();
@@ -4642,7 +4732,8 @@ function sbPull(){
         skills:Array.isArray(m.skills)?m.skills:[],ministryIds:Array.isArray(m.ministry_ids)?m.ministry_ids:[],
         availability:m.availability||{sat:[],sun:[]},notes:m.notes||"",scheduleNote:m.schedule_note||"",
         birthday:m.birthday||"",
-        scheduleRules:Array.isArray(m.schedule_rules)?m.schedule_rules:[]};}),
+        scheduleRules:Array.isArray(m.schedule_rules)?m.schedule_rules:[],
+        ignoredCadastroWarnings:Array.isArray(m.ignored_cadastro_warnings)?m.ignored_cadastro_warnings:[]};}),
       events:events.map(function(e){return {id:e.id,date:e.date,time:e.time||"",endTime:e.end_time||"",rehearsalTime:e.rehearsal_time||e.arrival_time||"",rehearsalEndTime:e.rehearsal_end_time||"",title:e.title||"",ministryId:e.ministry_id||"",notes:e.notes||"",repertoire:e.repertoire||"",arrivalTime:e.rehearsal_time||e.arrival_time||"",assignments:Array.isArray(e.assignments)?e.assignments:[],ignoredAlerts:Array.isArray(e.ignored_alerts)?e.ignored_alerts:[],status:e.status||"aprovada",approval:e.approval||null,auto:e.auto_info||null};}).concat(localDrafts),
       templates:templates?templates.map(function(t){return {id:t.id,name:t.name,ministryId:t.ministry_id||"",slots:Array.isArray(t.slots)?t.slots:[]};}):state.templates,
       inviteLog:inviteLog?inviteLog.map(function(l){return {id:l.id,eventId:l.event_id,musicianId:l.musician_id,email:l.email||"",channel:l.channel||"",at:l.created_at};}):state.inviteLog,
@@ -4669,7 +4760,7 @@ var pushTimer=null;
 function schedulePush(){
   if(!sb || !isAdminSession()) return;
   clearTimeout(pushTimer);
-  pushTimer=setTimeout(function(){ sbPush(); },700);
+  pushTimer=setTimeout(function(){ pushTimer=null; sbPush(); },700);
 }
 function sbRows(){
   return {
@@ -4678,7 +4769,8 @@ function sbRows(){
     musicians: state.musicians.map(function(m){return {id:m.id,name:m.name,category:m.category||"Membro Local",
       skills:m.skills||[],ministry_ids:m.ministryIds||[],availability:m.availability,
       notes:m.notes||"",schedule_note:scheduleLabel(m)||m.scheduleNote||"",birthday:m.birthday||"",
-      schedule_rules:normalizeScheduleRules(m)};}),
+      schedule_rules:normalizeScheduleRules(m),
+      ignored_cadastro_warnings:cleanIgnoredCadastroWarnings(m)};}),
     templates: state.templates.map(function(t){return {id:t.id,name:t.name,ministry_id:t.ministryId||null,slots:t.slots};}),
     events: state.events.map(function(e){return {id:e.id,date:e.date,time:e.time||"",end_time:e.endTime||"",rehearsal_time:rehearsalOf(e),rehearsal_end_time:e.rehearsalEndTime||"",title:e.title||"",ministry_id:e.ministryId||null,notes:e.notes||"",repertoire:e.repertoire||"",arrival_time:rehearsalOf(e),assignments:e.assignments,ignored_alerts:e.ignoredAlerts||[],status:isDraft(e)?"rascunho":"aprovada",approval:e.approval||null,auto_info:e.auto||null};}),
     invite_log: (state.inviteLog||[]).map(function(l){return {id:l.id,event_id:l.eventId||null,musician_id:l.musicianId||null,email:l.email||"",channel:l.channel||"",created_at:l.at||new Date().toISOString()};}),
@@ -4693,10 +4785,25 @@ function sbRows(){
 function sbUpsert(table, rows){
   if(!rows.length) return Promise.resolve();
   var conflict="id";
-  return sbFetch("/rest/v1/"+table+"?on_conflict="+conflict,{
-    method:"POST",
-    headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
-    body:JSON.stringify(rows)
+  function post(data){
+    return sbFetch("/rest/v1/"+table+"?on_conflict="+conflict,{
+      method:"POST",
+      headers:{"Prefer":"resolution=merge-duplicates,return=minimal"},
+      body:JSON.stringify(data)
+    });
+  }
+  return post(rows).catch(function(err){
+    /* Banco ainda sem a coluna nova (SQL novo não rodado): salva o resto
+       sem ela em vez de travar a sincronização inteira. O registro de
+       aviso ignorado passa a valer no banco depois de rodar o SQL. */
+    if(table==="musicians" && /ignored_cadastro_warnings/.test(String(err&&err.message||""))){
+      return post(rows.map(function(r){
+        var copy={}; Object.keys(r).forEach(function(k){
+          if(k!=="ignored_cadastro_warnings") copy[k]=r[k];
+        }); return copy;
+      }));
+    }
+    throw err;
   });
 }
 function sbDeleteMissing(table, rows){
@@ -4710,8 +4817,16 @@ function sbDeleteMissing(table, rows){
   }
   return sbFetch(path,{method:"DELETE",headers:{"Prefer":"return=minimal"}});
 }
+/* Salvamentos em fila, um de cada vez: dois pushes em paralelo podiam
+   terminar fora de ordem e um apagar/ressuscitar linha do outro. */
 function sbPush(){
   if(!sb || !isAdminSession()){ if(sb&&sbToken) toast("Este login não é de admin: nada foi publicado."); return Promise.resolve(false); }
+  sbPushChain=sbPushChain.then(function(){ return sbPushInner(); },
+                               function(){ return sbPushInner(); });
+  return sbPushChain;
+}
+function sbPushInner(){
+  if(!sb || !isAdminSession()) return Promise.resolve(false);
   sbStatus="salvando"; renderStatus();
   var rows=sbRows();
   var order=["ministries","instruments","musicians","templates","events","invite_log","cancellations","confirmations","confirmation_tokens","swap_requests","unavailabilities","attendance"];
@@ -4744,9 +4859,9 @@ function sbLogin(email, pass){
     });
   });
 }
-function sbRefreshIfNeeded(){
+function sbRefreshIfNeeded(force){
   if(!sb || !sbToken || !sbToken.refresh) return Promise.resolve();
-  if(sbToken.expires && sbToken.expires > Date.now()+60000) return Promise.resolve();
+  if(!force && sbToken.expires && sbToken.expires > Date.now()+60000) return Promise.resolve();
   return fetch(sb.url.replace(/\/+$/,"")+"/auth/v1/token?grant_type=refresh_token",{
     method:"POST",
     headers:{"apikey":sb.key,"Content-Type":"application/json"},
@@ -4780,8 +4895,10 @@ function fetchProfile(){
     }
     return sbProfile;
   }).catch(function(){
-    /* sem tabela de papéis ou sem permissão: NÃO vira admin por padrão */
+    /* sem tabela de papéis ou sem permissão: NÃO vira admin por padrão,
+       e o papel em cache não ressuscita no próximo carregamento */
     sbProfile=null; sbProfileState="pendente";
+    try{ localStorage.removeItem(LS_PROFILE); }catch(e){}
     return null;
   });
 }
@@ -4849,6 +4966,13 @@ function fallbackCopy(text){
   try{ document.execCommand("copy"); }catch(e){}
   document.body.removeChild(ta);
 }
+/* célula de CSV: aspas escapadas e fórmula neutralizada (nome/motivo
+   começando com = + - @ não vira fórmula ao abrir no Excel) */
+function csvCell(v){
+  var t=String(v==null?"":v);
+  if(/^[=+\-@\t\r]/.test(t)) t="'"+t;
+  return '"'+t.replace(/"/g,'""')+'"';
+}
 function downloadFile(name, content, type){
   var blob=new Blob([content],{type:type||"text/plain;charset=utf-8"});
   var a=document.createElement("a");
@@ -4857,31 +4981,6 @@ function downloadFile(name, content, type){
   setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },400);
 }
 /* ---------------- mensagem WhatsApp + Google Agenda ---------------- */
-function assignedMusicians(ev){
-  var seen={}, out=[];
-  sameEventLinesOf(ev).forEach(function(e){
-    e.assignments.forEach(function(a){
-      if(a.musicianId && !seen[a.musicianId]){ seen[a.musicianId]=true; var m=musicianById(a.musicianId); if(m) out.push(m); }
-    });
-  });
-  return out;
-}
-function pickMusicianForEvent(ev, preferredId){
-  var list=assignedMusicians(ev);
-  if(preferredId && list.some(function(m){return m.id===preferredId;})) return preferredId;
-  if(ui.selectedId && list.some(function(m){return m.id===ui.selectedId;})) return ui.selectedId;
-  return list.length?list[0].id:"";
-}
-function musicianSelectHTML(ev, selectedId, id){
-  var list=assignedMusicians(ev);
-  if(!list.length) return '<p class="small muted">Nenhum músico escalado neste evento ainda.</p>';
-  return '<div class="field"><label for="'+id+'">Músico</label><select id="'+id+'">'+
-    list.map(function(m){return '<option value="'+esc(m.id)+'"'+(m.id===selectedId?" selected":"")+'>'+esc(m.name)+'</option>';}).join("")+
-    '</select></div>';
-}
-function instrumentsOf(ev,musicianId){
-  return myAssignments(ev,musicianId).map(function(a){var i=instrumentById(a.instrumentId);return i?i.name:"";}).filter(Boolean).join(" + ");
-}
 function instrumentsAcrossLines(ev,musicianId){
   var names=[];
   sundayLinesOf(ev).forEach(function(e){
@@ -5038,7 +5137,9 @@ function googleCalendarUrl(ev,musicianId){
     var endT=ev.endTime||"";
     if(!endT&&ev.time){ var tp=ev.time.split(":"); endT=pad((+tp[0]+2)%24)+":"+tp[1]; }
     var ep=(endT||startT).split(":");
-    dates=d+"T"+pad(+sp[0])+pad(+sp[1])+"00/"+d+"T"+pad(+ep[0])+pad(+ep[1])+"00";
+    /* vigília/virada: fim menor ou igual ao início é no dia seguinte */
+    var endDate=(endT&&endT<=startT)?addDaysISO(ev.date,1).replace(/-/g,""):d;
+    dates=d+"T"+pad(+sp[0])+pad(+sp[1])+"00/"+endDate+"T"+pad(+ep[0])+pad(+ep[1])+"00";
   } else {
     var nd=parseDate(ev.date); nd.setDate(nd.getDate()+1);
     dates=d+"/"+nd.getFullYear()+String(nd.getMonth()+1).padStart(2,"0")+String(nd.getDate()).padStart(2,"0");
@@ -5100,11 +5201,11 @@ var actions={
     var group=el.getAttribute("data-group"), val=el.getAttribute("data-id");
     try{
       if(group==="mode"){
-        if(val==="auto"){ document.documentElement.removeAttribute("data-theme"); localStorage.removeItem(LS_THEME); }
-        else { document.documentElement.setAttribute("data-theme",val); localStorage.setItem(LS_THEME,val); }
+        if(val==="auto"){ document.documentElement.removeAttribute("data-theme"); try{ localStorage.removeItem(LS_THEME); }catch(e){} }
+        else { document.documentElement.setAttribute("data-theme",val); try{ localStorage.setItem(LS_THEME,val); }catch(e){} }
       } else {
-        if(val==="azul"){ document.documentElement.removeAttribute("data-color"); localStorage.removeItem(LS_COLOR); }
-        else { document.documentElement.setAttribute("data-color",val); localStorage.setItem(LS_COLOR,val); }
+        if(val==="azul"){ document.documentElement.removeAttribute("data-color"); try{ localStorage.removeItem(LS_COLOR); }catch(e){} }
+        else { document.documentElement.setAttribute("data-color",val); try{ localStorage.setItem(LS_COLOR,val); }catch(e){} }
       }
     }catch(e){}
     actions["theme"]();
@@ -5130,63 +5231,6 @@ var actions={
   },
   "metrics-period":function(el){ ui.metrics.period=el.getAttribute("data-id"); render(); },
   "metrics-sort":function(el){ ui.metrics.sort=el.getAttribute("data-id"); render(); },
-  "confirm-presence":function(el){
-    var ev=findEvent(el.getAttribute("data-id"));
-    var mid=el.getAttribute("data-musician"), status=el.getAttribute("data-status");
-    if(!ev||!mid) return;
-    var needCode=!!(sb&&!ui.adminUnlocked);
-    openModal('<h2>'+(status==="confirmado"?"Confirmar presença":"Não consigo tocar")+'</h2>'+
-      '<p class="muted" style="line-height:1.55">'+esc(fmtLong(ev.date))+(ev.time?" · "+esc(ev.time):"")+' — '+eventHeading(ev)+
-      (status==="confirmado"?'.<br>O admin vê sua confirmação na lista.':'.<br>O admin recebe o aviso e providencia substituto. Se for em cima da hora, avise também pelo WhatsApp.')+'</p>'+
-      '<form id="confirmForm">'+
-      (needCode?'<div class="field"><label for="confirmCode">Código de confirmação</label>'+
-        '<input id="confirmCode" autocomplete="off" placeholder="Ex.: AB3D-EF5G-HJ7K" required>'+
-        '</div>':"")+
-      (status==="nao-posso"?'<div class="field" style="margin-top:12px"><label for="confirmNote">Motivo (opcional)</label>'+
-        '<input id="confirmNote" placeholder="Ex.: viagem, trabalho, doença"></div>':"")+
-      '<div class="card-actions" style="margin-top:16px"><button class="btn primary" type="submit">'+
-      (status==="confirmado"?"✓ Confirmar presença":"Avisar que não posso")+'</button>'+
-      '<button class="btn ghost" type="button" data-action="modal-close">Voltar</button></div></form>');
-    $("#confirmForm").addEventListener("submit",function(e){
-      e.preventDefault();
-      var note=$("#confirmNote")?$("#confirmNote").value.trim():"";
-      var code=$("#confirmCode")?$("#confirmCode").value:"";
-      saveConfirmation(ev,mid,status,note,code).then(function(){
-        closeModal(); render();
-        toast(status==="confirmado"?"✓ Presença confirmada. Obrigado!":"Aviso registrado. O admin vai providenciar um substituto.");
-      }).catch(function(err){
-        toast("Não consegui registrar: "+(err&&err.message?err.message:"código inválido ou sem conexão")+". Confira o código com o admin.");
-      });
-    });
-  },
-  "swap-request":function(el){
-    var ev=findEvent(el.getAttribute("data-id")), mid=el.getAttribute("data-musician");
-    if(!ev||!mid) return;
-    var assignment=myAssignments(ev,mid)[0]||{};
-    var needCode=!!(sb&&!ui.adminUnlocked);
-    openModal('<h2>Pedir troca de escala</h2>'+
-      '<p class="muted" style="line-height:1.55">'+esc(fmtLong(ev.date))+' — '+eventHeading(ev)+
-      '. Escolha quem pode te substituir (ou deixe a definir). O admin aprova ou recusa; até aprovar, a escala continua como está.</p>'+
-      '<form id="swapForm">'+
-      '<div class="field"><label for="swapSubstitute">Substituto sugerido</label><select id="swapSubstitute">'+
-        substituteOptionsHTML(ev,assignment)+'</select></div>'+
-      '<div class="field" style="margin-top:12px"><label for="swapNote">Motivo (opcional)</label>'+
-        '<input id="swapNote" placeholder="Ex.: viagem nesse fim de semana"></div>'+
-      (needCode?'<div class="field" style="margin-top:12px"><label for="swapCode">Código de confirmação</label>'+
-        '<input id="swapCode" autocomplete="off" placeholder="Ex.: AB3D-EF5G-HJ7K" required></div>':"")+
-      '<div class="card-actions" style="margin-top:16px"><button class="btn primary" type="submit">Enviar pedido de troca</button>'+
-      '<button class="btn ghost" type="button" data-action="modal-close">Voltar</button></div></form>');
-    $("#swapForm").addEventListener("submit",function(e){
-      e.preventDefault();
-      requestSwap(ev,mid,$("#swapSubstitute").value,$("#swapNote").value.trim(),
-        $("#swapCode")?$("#swapCode").value:"").then(function(){
-        closeModal(); render();
-        toast("Pedido de troca enviado. O admin aprova em Métricas e cancelamentos.");
-      }).catch(function(err){
-        toast("Não consegui enviar: "+(err&&err.message?err.message:"código inválido ou sem conexão")+".");
-      });
-    });
-  },
   "swap-approve":function(el){
     if(!ui.adminUnlocked) return;
     var r=(state.swapRequests||[]).filter(function(x){return x.id===el.getAttribute("data-id");})[0];
@@ -5280,13 +5324,13 @@ var actions={
       lines.push([r.m.name,displayCategory(r.m),musicianSkillsLabel(r.m),r.cultos,r.slots,
         r.lastPast?fmtShort(r.lastPast):"",r.next?fmtShort(r.next):"",
         r.presence===null?"":r.presence,r.cancels,r.absent||0,r.late||0,r.confirmed,r.declined]
-        .map(function(v){return '"'+String(v).replace(/"/g,'""')+'"';}).join(";"));
+        .map(csvCell).join(";"));
     });
     lines.push("","Cancelamentos","Data;Músico;Substituto;Motivo;Registrado em");
     (state.cancellations||[]).forEach(function(c){
       lines.push([c.eventDate?fmtShort(c.eventDate):"",c.musicianName,c.substituteName||"vaga",c.reason||"",
         c.registeredAt?new Date(c.registeredAt).toLocaleString("pt-BR"):""]
-        .map(function(v){return '"'+String(v).replace(/"/g,'""')+'"';}).join(";"));
+        .map(csvCell).join(";"));
     });
     downloadFile("relatorio-escala-"+todayISO()+".csv","\ufeff"+lines.join("\n"),"text/csv;charset=utf-8");
     toast("Relatório CSV baixado (abre no Excel/planilha).");
@@ -5374,6 +5418,50 @@ var actions={
     else { saveState(); render(); }
     toast("Pronto: o aviso voltou a aparecer nesta escala.");
   },
+  "ignore-cadastro-warning":function(el){
+    if(!ui.adminUnlocked){ toast("Só o admin pode ignorar um aviso."); return; }
+    var id=el.getAttribute("data-id"), key=el.getAttribute("data-key");
+    var inEdit=ui.view==="musicianEdit"&&ui.draftMusician&&ui.draftMusician.id===id;
+    if(inEdit) readMusicianDraftFromForm(); /* não perde a edição em andamento */
+    var target=inEdit?ui.draftMusician:musicianById(id);
+    if(!target) return;
+    var warning=rawCadastroWarnings(target).filter(function(w){return w.key===key;})[0];
+    if(!warning){ var y0=window.scrollY; render(); window.scrollTo(0,y0);
+      toast("Esse aviso já não existe: a observação e a disponibilidade não divergem mais."); return; }
+    openModal('<h2>Ignorar este aviso?</h2><p class="muted" style="line-height:1.55">'+esc(warning.text)+
+      '<br><br>Vale <strong>só para esta divergência</strong> deste músico. Se a observação ou a disponibilidade mudar e continuar divergindo, o aviso volta. Fica registrado com data e motivo, e dá para desfazer.'+
+      (inEdit?' O registro vale ao <strong>salvar o músico</strong>.':"")+'</p>'+
+      '<form id="ignoreCadastroForm"><div class="field"><label for="ignoreCadastroReason">Motivo (opcional)</label>'+
+      '<input id="ignoreCadastroReason" placeholder="Ex.: confirmado com o músico, é assim mesmo"></div>'+
+      '<div class="card-actions" style="margin-top:16px"><button class="btn primary" type="submit">Ignorar este aviso</button>'+
+      '<button class="btn ghost" type="button" data-action="modal-close">Cancelar</button></div></form>');
+    $("#ignoreCadastroForm").addEventListener("submit",function(e){
+      e.preventDefault();
+      target.ignoredCadastroWarnings=target.ignoredCadastroWarnings||[];
+      if(!target.ignoredCadastroWarnings.some(function(x){return x.key===key;}))
+        target.ignoredCadastroWarnings.push({key:key,text:warning.text,
+          reason:$("#ignoreCadastroReason").value.trim(),by:"admin",at:new Date().toISOString()});
+      closeModal();
+      var y=window.scrollY;
+      if(!inEdit) saveState();
+      render(); window.scrollTo(0,y);
+      toast(inEdit?"Aviso ignorado. Salve o músico para registrar.":"Aviso ignorado e registrado.");
+    });
+  },
+  "undo-ignore-cadastro-warning":function(el){
+    if(!ui.adminUnlocked){ toast("Só o admin pode desfazer."); return; }
+    var id=el.getAttribute("data-id"), key=el.getAttribute("data-key");
+    var inEdit=ui.view==="musicianEdit"&&ui.draftMusician&&ui.draftMusician.id===id;
+    if(inEdit) readMusicianDraftFromForm();
+    var target=inEdit?ui.draftMusician:musicianById(id);
+    if(!target) return;
+    target.ignoredCadastroWarnings=(target.ignoredCadastroWarnings||[])
+      .filter(function(x){return x.key!==key;});
+    var y=window.scrollY;
+    if(!inEdit) saveState();
+    render(); window.scrollTo(0,y);
+    toast(inEdit?"Pronto: o aviso voltou. Salve o músico para registrar.":"Pronto: o aviso de cadastro voltou a aparecer.");
+  },
   "whatsapp-event":function(el){ openWhatsApp(el.getAttribute("data-id"),el.getAttribute("data-musician")||""); },
   "wa-restore":function(el){
     var model=el.getAttribute("data-id");
@@ -5394,16 +5482,6 @@ var actions={
     var ev=findEvent(el.getAttribute("data-id"));
     copyText($("#waText").value,"Mensagem copiada! Cole manualmente no WhatsApp (grupo ou conversa).");
     if(ev) recordInvite(ev,"","WhatsApp (copiado)","");
-  },
-  "gen-confirm-code":function(el){
-    var ev=findEvent(el.getAttribute("data-id")), mid=el.getAttribute("data-musician");
-    if(!ev||!mid) return;
-    generateConfirmationToken(ev,mid).then(function(code){
-      var ta=$("#waText");
-      if(ta) ta.value=ta.value+"\n\n🔐 Seu código de confirmação desta escala: "+code+
-        "\nNo app, em Minhas escalas, toque em Confirmar presença (ou Não posso / Pedir troca) e informe este código. Não compartilhe.";
-      toast("Código gerado e colocado na mensagem. Mande só para este músico, não no grupo.");
-    }).catch(function(){ toast("Não consegui gerar o código agora."); });
   },
   "access-refresh":function(){
     if(!sb||!isAdminSession()){ toast("Entre como admin do Supabase primeiro."); return; }
@@ -5435,10 +5513,6 @@ var actions={
       if(ui.profiles) ui.profiles=ui.profiles.map(function(pr){return pr.id===id&&rows&&rows[0]?rows[0]:pr;});
       render(); toast("Papel atualizado: "+(role==="super_admin"?"super admin":role==="admin"?"admin":"sem acesso de admin")+".");
     }).catch(function(err){ toast("Não consegui salvar o papel: "+err.message+" — rode o SQL novo e confira se você é super admin."); });
-  },
-  "ics-event":function(el){ /* legado: agora abre direto o Google Agenda */
-    var ev=findEvent(el.getAttribute("data-id"));
-    if(ev) window.open(googleCalendarUrl(ev,ui.selectedId||""),"_blank","noopener");
   },
 
   "auto-preview":function(){
@@ -5970,13 +6044,40 @@ document.addEventListener("pointerdown",function(ev){
 ["pointerup","pointercancel","pointerleave"].forEach(function(type){
   document.addEventListener(type,function(){ clearTimeout(tipTimer); });
 });
+/* Ações que só o admin pode disparar — trava central, além de os botões
+   só aparecerem no painel (esconder botão não é trava). Login/recuperação
+   do admin e navegação do músico ficam fora da lista. */
+var ADMIN_ACTIONS={};
+("access-refresh access-save admin-acc admin-delete admin-lock admin-reset-pass "+
+ "admin-sub admin-tab assign-row-remove attendance-open auto-approve-all "+
+ "auto-approve-one auto-create auto-preview auto-preview-cancel auto-regen-date "+
+ "auto-regen-one auto-reject-all auto-reject-one avail-set cancel-open cancel-undo "+
+ "change-pass copy-event copy-first-admin-sql copy-public-config copy-sql "+
+ "copy-temp-pass download-sql ev-row-add ev-save-template ev2-row-add "+
+ "event-add-line event-cancel event-delete event-delete-both event-delete-one "+
+ "event-edit event-edit-line event-join-existing event-join-undo evx-row-add "+
+ "export-json export-month-copy export-month-png ignore-alert "+
+ "ignore-cadastro-warning inst-move metrics-csv metrics-filter-chip "+
+ "metrics-period metrics-sort "+
+ "musician-cancel musician-edit musician-new ns-create ns-ministry reset-seed "+
+ "sb-disconnect sb-pull-now sb-push-now simple-delete simple-rename swap-approve "+
+ "swap-reject template-cancel template-delete template-edit template-new "+
+ "template-use tpl-row-add unavail-delete undo-ignore-alert "+
+ "undo-ignore-cadastro-warning wa-copy wa-copy-preview wa-restore whatsapp-event"
+).split(" ").forEach(function(a){ ADMIN_ACTIONS[a]=true; });
 document.addEventListener("click",function(ev){
   if(Date.now()<tipSuppressUntil){ ev.preventDefault(); ev.stopPropagation(); return; }
   var nav=ev.target.closest("[data-nav]");
   if(nav){ go(nav.getAttribute("data-nav")); return; }
   var el=ev.target.closest("[data-action]");
   if(el && actions[el.getAttribute("data-action")]){
-    actions[el.getAttribute("data-action")](el,ev);
+    var actionName=el.getAttribute("data-action");
+    if(ADMIN_ACTIONS[actionName]&&!canAdminPanel()){
+      ui.adminUnlocked=false;
+      toast("Isso é só do admin. Entre como admin para continuar.");
+      return;
+    }
+    actions[actionName](el,ev);
   }
 });
 document.addEventListener("input",function(ev){
@@ -6123,28 +6224,42 @@ document.addEventListener("change",function(ev){
   }
   if(ev.target.id==="importFile" && ev.target.files && ev.target.files[0]){
     var file=ev.target.files[0];
+    ev.target.value="";
+    if(!canAdminPanel()){ toast("Importar backup é só do admin."); return; }
+    if(file.size>5*1024*1024){ toast("Arquivo grande demais para um backup deste app (máx. 5 MB)."); return; }
     var reader=new FileReader();
     reader.onload=function(){
       try{
         var data=JSON.parse(String(reader.result));
-        if(!data.musicians||!data.events||!data.instruments||!data.ministries) throw new Error("formato");
-        askModal("Importar backup?","Os dados atuais serão substituídos pelo conteúdo do arquivo (“"+file.name+"”).","Importar e substituir",function(){
-          state=normalizeState({version:2,ministries:data.ministries,instruments:data.instruments,musicians:data.musicians,
-                 events:data.events,templates:data.templates||[],inviteLog:data.inviteLog||[],
-                 cancellations:data.cancellations||[],confirmations:data.confirmations||[],
-                 unavailabilities:data.unavailabilities||[],attendance:data.attendance||[],
-                 swapRequests:data.swapRequests||[],confirmationTokens:data.confirmationTokens||[],
-                 cultNames:data.cultNames,waTemplates:data.waTemplates});
+        if(!data||!Array.isArray(data.musicians)||!Array.isArray(data.events)||
+           !Array.isArray(data.instruments)||!Array.isArray(data.ministries))
+          throw new Error("formato");
+        /* normaliza ANTES de confirmar: arquivo inválido não substitui nada */
+        var imported=normalizeState({version:2,ministries:data.ministries,instruments:data.instruments,musicians:data.musicians,
+               events:data.events,templates:data.templates||[],inviteLog:data.inviteLog||[],
+               cancellations:data.cancellations||[],confirmations:data.confirmations||[],
+               unavailabilities:data.unavailabilities||[],attendance:data.attendance||[],
+               swapRequests:data.swapRequests||[],confirmationTokens:data.confirmationTokens||[],
+               cultNames:data.cultNames,waTemplates:data.waTemplates});
+        askModal("Importar backup?","Os dados atuais serão substituídos pelo conteúdo do arquivo (“"+file.name+"”: "+
+          imported.musicians.length+" músicos, "+imported.events.length+" escalas).","Importar e substituir",function(){
+          state=imported;
           saveState(); render(); toast("Backup importado.");
         });
       }catch(e){ toast("Esse arquivo não é um backup válido do app."); }
     };
     reader.readAsText(file);
-    ev.target.value="";
   }
 });
 document.addEventListener("submit",function(ev){
   var form=ev.target;
+  var ADMIN_FORMS={unavailForm:1,eventForm:1,musicianForm:1,templateForm:1,
+                   addCultForm:1,waTemplatesForm:1,addSimpleForm:1};
+  if(ADMIN_FORMS[form.id]&&!canAdminPanel()){
+    ev.preventDefault(); ui.adminUnlocked=false;
+    toast("Isso é só do admin. Entre como admin para continuar.");
+    render(); return;
+  }
   if(form.id==="adminSetupForm"){
     ev.preventDefault();
     if(!localAdminAllowed()){ toast("Não há criar admin no site público. Admin entra com e-mail e senha do Supabase."); render(); return; }
@@ -6352,6 +6467,7 @@ document.addEventListener("submit",function(ev){
     if(!mus.name){ toast("Informe o nome do músico."); return; }
     var dup=state.musicians.some(function(x){return x.id!==mus.id && norm(x.name)===norm(mus.name);});
     if(dup){ toast("Já existe um músico com esse nome."); return; }
+    cleanIgnoredCadastroWarnings(mus); /* divergência resolvida na edição: registro antigo sai */
     var mi=state.musicians.map(function(x){return x.id;}).indexOf(mus.id);
     if(mi>=0) state.musicians[mi]=mus; else state.musicians.push(mus);
     saveState();
