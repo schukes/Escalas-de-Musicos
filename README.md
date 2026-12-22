@@ -11,25 +11,6 @@ Supabase), que monta e aprova as escalas. **Não existe criar admin pelo
 site**: conta de admin nasce só no painel do Supabase, criada pelo dono
 do projeto. Não há cadastro de WhatsApp/e-mail de músico.
 
-Já vem com os dados completos da planilha: os 26 músicos cadastrados
-(categoria, instrumentos que tocam, ministérios e disponibilidade por
-semana do mês — 1º a 5º sábado/domingo), as 44 escalas de out/2026 a
-jan/2027 (Freedom, Louvor Domingo, Orquestra e Geral, incluindo Guitarra 2
-e Voz 1–8) e padrões reutilizáveis de cada ministério. **Todos os
-convidados** (Alison, Dimmy, Eliasafe, Jhony, Samuel (Glaucio), Zabdiel
-e quem mais for cadastrado) levam só a **etiqueta amarela
-"Convidado"** — nome, cartão, avatar e borda iguais aos dos músicos
-locais — e aparecem separados deles.
-
-O app confere as regras da planilha em cada escala (alertas só para o
-admin, ao criar/revisar a agenda): músico duplicado em
-dois instrumentos, fora do ministério, indisponível
-naquela semana do mês e escala sem músicos — mostrando ✅ Regular quando
-está tudo certo. Além disso, confere instrumento × músico e o horário
-especial por dia da semana (ex.: Gabriel Fialho só após 18h no sábado;
-domingo normal). Aviso que estiver certo para uma data pode ser ignorado
-só naquela escala, com motivo e registro, sem apagar a regra.
-
 ## Instalar como app
 
 - **Android (Chrome):** menu ⋮ → “Instalar app” (ou o botão no app).
